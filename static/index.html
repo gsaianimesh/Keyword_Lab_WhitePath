@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Keyword Lab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23111113'/%3E%3Cpath d='M9 21.5l4.5-5.5 3.5 3 6-8' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css">
+  <script>try{var t=localStorage.getItem('kl-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<div class="app">
+  <!-- ============================================================ sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="#/">
+      <span class="logo"><svg viewBox="0 0 32 32" width="15" height="15"><path d="M7 22l5.5-6.5 4 3.5L25 9" stroke="currentColor" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span>Keyword Lab</span>
+    </a>
+    <a class="btn btn-ink btn-block new-btn" href="#/" id="newBtn">
+      <svg viewBox="0 0 20 20" width="15" height="15"><path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      New search
+      <kbd>/</kbd>
+    </a>
+    <nav class="history" id="history"></nav>
+    <div class="sources" id="sources"></div>
+    <div class="side-foot">
+      <span class="ver">Local · v2</span>
+      <button class="icon-btn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle theme">
+        <svg class="i-sun" viewBox="0 0 24 24" width="17" height="17"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <svg class="i-moon" viewBox="0 0 24 24" width="17" height="17"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn" id="menuBtn" aria-label="Open menu"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+      <a class="brand" href="#/"><span class="logo"><svg viewBox="0 0 32 32" width="13" height="13"><path d="M7 22l5.5-6.5 4 3.5L25 9" stroke="currentColor" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Keyword Lab</span></a>
+    </header>
+
+    <!-- ============================================================ home -->
+    <section class="view home" id="view-home" hidden>
+      <div class="hero">
+        <div class="hero-pill" id="heroPill"></div>
+        <h1>Find the keywords<br><span>worth ranking for.</span></h1>
+        <p class="lede">Real Google search data: volume, difficulty, intent, seasonality and topic clusters for any seed, in about 20 seconds.</p>
+      </div>
+
+      <form class="search" id="form" autocomplete="off">
+        <div class="cmd" id="seedBox">
+          <svg class="cmd-ic" viewBox="0 0 20 20" width="18" height="18"><circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <div class="chips" id="chips"></div>
+          <input id="seedInput" placeholder="Enter a seed keyword, e.g. corporate gifting" spellcheck="false" aria-label="Seed keywords">
+          <button class="btn btn-ink btn-go" type="submit" id="goBtn" disabled>
+            Research
+            <svg viewBox="0 0 20 20" width="15" height="15"><path d="M4 10h11M11 5.5l4.5 4.5-4.5 4.5" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+
+        <div class="controls">
+          <label class="select-pill">
+            <svg viewBox="0 0 20 20" width="14" height="14"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M3 10h14M10 3c2.2 2 2.2 12 0 14M10 3c-2.2 2-2.2 12 0 14" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
+            <select id="country" aria-label="Country"></select>
+          </label>
+          <label class="select-pill">
+            <svg viewBox="0 0 20 20" width="14" height="14"><path d="M3 5h8M7 3v2M5 5c0 3 2.5 6 6 7M9 5c0 3-2.5 6-6 7M11 17l3-7 3 7M12 15h4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <select id="lang" aria-label="Language"></select>
+          </label>
+          <div class="segmented" id="mode" role="radiogroup" aria-label="Data source">
+            <button type="button" data-v="free" role="radio">Free</button>
+            <button type="button" data-v="paid" role="radio">+ Apify ideas</button>
+          </div>
+          <button class="btn btn-ghost btn-sm" type="button" id="optBtn" aria-expanded="false">
+            <svg viewBox="0 0 20 20" width="14" height="14"><path d="M4 6h7M14 6h2M4 14h2M9 14h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12.5" cy="6" r="1.8" stroke="currentColor" stroke-width="1.6" fill="none"/><circle cx="7.5" cy="14" r="1.8" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>
+            Options
+          </button>
+        </div>
+
+        <div class="options" id="options" hidden>
+          <div class="opt-grid">
+            <label class="field"><span>Ideas per seed (Apify)</span><input class="input" id="limit" type="number" min="10" max="1000" step="10" value="200"></label>
+            <label class="field"><span>Related depth (Apify)</span>
+              <span class="select"><select id="depth"><option value="0">Off</option><option value="1" selected>On</option></select></span></label>
+            <label class="field"><span>Minimum volume</span><input class="input" id="minVol" type="number" min="0" step="10" value="0"></label>
+            <label class="field serp-opt" hidden><span>Keywords to score KD</span><input class="input" id="kdLimit" type="number" min="0" max="1000" step="10" value="50"></label>
+          </div>
+          <div class="opt-toggles">
+            <label class="toggle"><input type="checkbox" id="useAc" checked><i></i>Google Autocomplete</label>
+            <label class="toggle"><input type="checkbox" id="useDeep" checked><i></i>Deep Autocomplete</label>
+            <label class="toggle serp-opt" hidden><input type="checkbox" id="useSerp" checked><i></i>In-house difficulty</label>
+            <label class="toggle"><input type="checkbox" id="useCache" checked><i></i>Reuse cached results</label>
+          </div>
+        </div>
+        <div class="cost" id="costHint"></div>
+      </form>
+
+      <div class="examples" id="examples"></div>
+      <section class="recent" id="recent"></section>
+    </section>
+
+    <!-- ============================================================ job -->
+    <section class="view" id="view-job" hidden>
+      <div class="job card">
+        <div class="job-head">
+          <div>
+            <div class="eyebrow" id="jobEyebrow">Researching</div>
+            <h2 id="jobTitle"></h2>
+          </div>
+          <div class="job-time" id="jobTime">0s</div>
+        </div>
+        <div class="progress"><i id="jobBar"></i></div>
+        <ol class="steps" id="steps"></ol>
+        <details class="log">
+          <summary>Activity log</summary>
+          <div class="console" id="console"></div>
+        </details>
+        <div class="job-actions" id="jobActions"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================ run -->
+    <section class="view" id="view-run" hidden>
+      <header class="run-head">
+        <div class="run-title">
+          <div class="crumbs" id="runMeta"></div>
+          <h1 id="runTitle"></h1>
+          <div class="seed-list" id="runSeeds"></div>
+        </div>
+        <div class="run-actions">
+          <button class="btn" id="editBtn"><svg viewBox="0 0 20 20" width="14" height="14"><path d="M4 16h3l8.5-8.5-3-3L4 13v3z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>Edit search</button>
+          <div class="btn-group">
+            <a class="btn" id="xlsxBtn"><svg viewBox="0 0 20 20" width="14" height="14"><path d="M10 3.5v9m0 0L6.5 9M10 12.5L13.5 9M4 16h12" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Excel</a>
+            <button class="btn" id="csvBtn">CSV</button>
+          </div>
+          <button class="icon-btn bordered danger" id="delBtn" title="Delete this search" aria-label="Delete search"><svg viewBox="0 0 20 20" width="15" height="15"><path d="M4 6h12M8 6V4.5h4V6m-6 0l.8 9.5h6.4L14 6" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+      </header>
+
+      <div id="banners"></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="charts" id="charts">
+        <section class="card chart-card" id="seasonCard"></section>
+        <section class="card chart-card" id="mapCard"></section>
+      </div>
+
+      <section class="card results">
+        <div class="results-head">
+          <div class="tabs" id="tabs" role="tablist"></div>
+          <div class="search-sm">
+            <svg viewBox="0 0 20 20" width="15" height="15"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M13.3 13.3L16.5 16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <input id="fQ" placeholder="Filter keywords" aria-label="Include words">
+            <kbd>/</kbd>
+          </div>
+        </div>
+        <div class="toolbar" id="filters">
+          <div class="search-sm narrow">
+            <svg viewBox="0 0 20 20" width="14" height="14"><circle cx="10" cy="10" r="6.2" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M5.8 14.2l8.4-8.4" stroke="currentColor" stroke-width="1.6"/></svg>
+            <input id="fEx" placeholder="Exclude words" aria-label="Exclude words">
+          </div>
+          <div class="range metric" role="group" aria-label="Volume range">
+            <span>Volume</span>
+            <input id="fVmin" type="number" min="0" placeholder="Min" aria-label="Minimum volume">
+            <i>–</i>
+            <input id="fVmax" type="number" min="0" placeholder="Max" aria-label="Maximum volume">
+          </div>
+          <span class="tb-sep metric"></span>
+          <div class="chip-group metric" id="fKd" aria-label="Difficulty"></div>
+          <span class="tb-sep"></span>
+          <div class="chip-group" id="fIntent" aria-label="Intent"></div>
+          <div id="fCluster"></div>
+          <button class="link-btn" id="fReset" hidden>Reset</button>
+        </div>
+        <div id="body"></div>
+      </section>
+    </section>
+  </main>
+</div>
+
+<div class="drawer-scrim" id="drawerScrim"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Keyword details"></aside>
+<div class="selbar" id="selbar" hidden></div>
+<div class="tip" id="tip" role="tooltip"></div>
+<div class="toast" id="toast" role="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
