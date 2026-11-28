@@ -69,6 +69,14 @@ Compared against Semrush (100 keywords) and DataForSEO Labs (91 keywords):
 
 Volume is as good as the paid tools. KD is a usable easy/medium/hard guide but not Semrush-grade on fine ordering; for that, run Full metrics (DataForSEO KD) on the shortlist.
 
+## Deploy (Vercel + Neon)
+
+- **History** lives in Neon Postgres when `DATABASE_URL` is set (pooled URL); otherwise in `output/`. Apply the schema with `python migrate.py` (uses the direct URL); `--import-local` copies `output/*.json` searches in.
+- **Searches run one step per request** (`POST /api/jobs/<id>/step`), so each request stays well under Vercel's function limit; in-progress state is kept compressed in `kl_jobs`.
+- **Password**: set `APP_PASSWORD` (and `SECRET_KEY`) to require sign-in. Leave unset locally.
+- Env vars on Vercel: `DATABASE_URL`, `APP_PASSWORD`, `SECRET_KEY`, `GOOGLE_ADS_*`, `SERPER_API_KEY`, `APIFY_TOKEN`, `APIFY_IDEAS_ACTOR`, `KW_BACKEND`.
+- `vercel deploy --prod`. Functions run in `cle1` (next to the Neon database in us-east-2).
+
 ## Files
 
 - `kw.py`: pipeline, metrics backends, clustering, Excel export (importable + CLI)

@@ -40,6 +40,7 @@ function freshFilters() { return { q: "", ex: "", vmin: "", vmax: "", kd: new Se
 /* ================================================================ utils */
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (r.status === 401) { location.href = "/login"; throw new Error("Sign in required"); }
   if (!r.ok) {
     let m;
     try { m = (await r.json()).error; } catch {}
@@ -473,34 +474,41 @@ $("#form").addEventListener("submit", async (e) => {
 });
 
 /* ================================================================ job progress */
-function showJob(id) {
+/* The browser drives the pipeline: one POST per step, so each server request stays short
+   (fits serverless time limits). Reloading the page resumes from the next step. */
+async function showJob(id) {
   show("job");
   state.stepTimes = {};
+  state.activeJob = id;
   $("#jobTitle").textContent = (state.jobSeeds || []).join(", ") || "Keyword research";
   $("#jobEyebrow").textContent = "Researching";
   $("#jobActions").innerHTML = "";
   $("#console").innerHTML = "";
   $("#steps").innerHTML = "";
+  $(".job-err")?.remove();
   $(".job .progress").classList.add("indet");
-  const tick = async () => {
-    let job;
-    try { job = await api("/api/jobs/" + id); } catch {
-      clearInterval(state.poll);
-      $("#jobEyebrow").textContent = "Not running";
-      $("#jobTitle").textContent = "This search is no longer running";
-      $(".job .progress").classList.remove("indet");
-      $("#jobActions").innerHTML = '<a class="btn" href="#/">Back to search</a>';
-      return;
-    }
-    renderJob(job);
-    if (job.status === "done") {
-      clearInterval(state.poll);
-      await loadRuns();
-      setTimeout(() => location.replace("#/run/" + encodeURIComponent(job.run_id)), 450);
-    } else if (job.status === "error") clearInterval(state.poll);
-  };
-  tick();
-  state.poll = setInterval(tick, 600);
+  let job;
+  try { job = await api("/api/jobs/" + id); } catch {
+    $("#jobEyebrow").textContent = "Not found";
+    $("#jobTitle").textContent = "This search is no longer available";
+    $(".job .progress").classList.remove("indet");
+    $("#jobActions").innerHTML = '<a class="btn" href="#/">Back to search</a>';
+    return;
+  }
+  state.poll = setInterval(() => { if (job) $("#jobTime").textContent = `${Math.round(Date.now() / 1000 - job.started)}s`; }, 1000);
+  const alive = () => state.activeJob === id && !$("#view-job").hidden;
+  while (job.status === "running" && alive()) {
+    renderJob({ ...job, step: job.steps[job.next] });
+    try { job = await api(`/api/jobs/${id}/step`, { method: "POST" }); }
+    catch (e) { job = { ...job, status: "error", error: e.message }; }
+  }
+  if (!alive()) return;
+  clearInterval(state.poll);
+  renderJob(job);
+  if (job.status === "done") {
+    await loadRuns();
+    setTimeout(() => location.replace("#/run/" + encodeURIComponent(job.run_id)), 450);
+  }
 }
 
 function renderJob(job) {
@@ -932,6 +940,9 @@ $("#delBtn").addEventListener("click", async () => {
   renderSources();
   setMode("free");
   $("#goBtn").disabled = false;
+  $(".ver").innerHTML = state.config.auth
+    ? `<a href="/logout" class="signout">Sign out</a>`
+    : `Local · ${state.config.storage === "postgres" ? "shared history" : "local history"}`;
   await loadRuns();
   addEventListener("hashchange", route);
   route();

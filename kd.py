@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import time
 import zipfile
@@ -26,7 +27,7 @@ from urllib.parse import urlparse
 import requests
 
 HERE = Path(__file__).resolve().parent
-CACHE = HERE / ".cache"
+CACHE = Path(os.environ.get("KW_CACHE_DIR") or ("/tmp/kwlab-cache" if os.environ.get("VERCEL") else HERE / ".cache"))
 TRANCO_URL = "https://tranco-list.eu/top-1m.csv.zip"
 TRANCO_FILE = CACHE / "tranco-top-1m.csv"
 TRANCO_MAX_AGE_DAYS = 30

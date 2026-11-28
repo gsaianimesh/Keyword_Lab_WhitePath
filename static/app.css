@@ -150,6 +150,8 @@ kbd {
 .dot.off { background: transparent; border: 1.5px solid var(--text-3); }
 .side-foot { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 0; }
 .ver { font-size: 12px; color: var(--text-3); }
+.signout { color: var(--text-2); padding: 4px 6px; margin-left: -6px; border-radius: 6px; }
+.signout:hover { background: var(--surface-3); color: var(--text); }
 .topbar, .scrim { display: none; }
 
 /* =================================================================== controls */

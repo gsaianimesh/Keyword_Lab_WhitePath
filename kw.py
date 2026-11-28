@@ -26,6 +26,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import statistics
 import sys
@@ -42,7 +43,8 @@ import google_ads
 import kd as kdlib
 
 HERE = Path(__file__).resolve().parent
-CACHE_DIR = HERE / ".cache"
+# On Vercel the code folder is read-only; /tmp is the only writable place (kept while an instance is warm).
+CACHE_DIR = Path(os.environ.get("KW_CACHE_DIR") or ("/tmp/kwlab-cache" if os.environ.get("VERCEL") else HERE / ".cache"))
 OUT_DIR = HERE / "output"
 DFS_API = "https://api.dataforseo.com/v3"
 APIFY_API = "https://api.apify.com/v2"
@@ -74,8 +76,12 @@ def noop(*_a, **_k):
 
 # ---------------------------------------------------------------- env
 
+ENV_KEYS = re.compile(r"^(KW_|APIFY_|DATAFORSEO_|GOOGLE_ADS_|SERPER_)")
+
+
 def load_env():
-    env = {}
+    """Settings from environment variables (Vercel) overlaid with the local .env file."""
+    env = {k: v for k, v in os.environ.items() if ENV_KEYS.match(k) and v}
     p = HERE / ".env"
     if p.exists():
         for line in p.read_text(encoding="utf-8").splitlines():
@@ -698,87 +704,128 @@ def resolve_country(country):
     return cc, *COUNTRIES[cc]
 
 
-def research(seeds, country="in", lang="en", limit=500, depth=1, min_volume=0, use_autocomplete=True,
-             free=False, use_cache=True, backend=None, serp_kd=True, kd_limit=50, deep=True,
-             planner_limit=3000, log=print, step=noop):
-    """Run the full pipeline. Returns {"meta": {...}, "rows": [...]}. `step(name)` marks progress."""
+def new_job(seeds, country="in", lang="en", limit=500, depth=1, min_volume=0, use_autocomplete=True,
+            free=False, use_cache=True, backend=None, serp_kd=True, kd_limit=50, deep=True, planner_limit=3000):
+    """A resumable pipeline state (plain JSON). Run it with run_step() until state['result'] is set.
+    Each step is a separate call, so the web app can run one step per request (fits serverless limits)."""
     seeds = [s.strip().lower() for s in seeds if s and s.strip()]
     if not seeds:
         raise ValueError("give at least one seed keyword")
     cc, loc, country_name = resolve_country(country)
     ctx = {"loc": loc, "lang": lang, "cc": cc, "country_name": country_name,
            "limit": max(10, min(int(limit), 1000)), "depth": max(0, min(int(depth), 4))}
+    params = {"seeds": seeds, "min_volume": int(min_volume), "use_autocomplete": bool(use_autocomplete),
+              "free": bool(free), "use_cache": bool(use_cache), "backend": backend, "serp_kd": bool(serp_kd),
+              "kd_limit": int(kd_limit), "deep": bool(deep), "planner_limit": int(planner_limit)}
+    return {"params": params, "ctx": ctx, "rows": {}, "spent": 0.0, "warnings": [], "used": [],
+            "gads_ok": True, "steps": plan_steps(free, use_autocomplete, serp_kd, backend), "next": 0, "result": None}
 
+
+def run_step(state, log=print):
+    """Run the next step of a job state in place. Returns the step name."""
+    p, ctx, rows = state["params"], state["ctx"], state["rows"]
+    seeds, cc, loc, lang = p["seeds"], ctx["cc"], ctx["loc"], ctx["lang"]
+    name = state["steps"][state["next"]]
     env = load_env()
-    be = Backend(log=log) if free else make_backend(backend, use_cache=use_cache, log=log)
-    gads = google_ads.GoogleAds(env, log) if google_ads.configured(env) else None
-    serp = kdlib.serp_provider(env) if serp_kd else None
-    used = [be.label] if be.paid else []
-    log(f"Metrics: {be.label}" + (" + Google Ads API" if gads else "") + (" + in-house KD" if serp else ""))
-    rows = {}
+    be = Backend(log=log) if p["free"] else make_backend(p["backend"], use_cache=p["use_cache"], log=log)
+    gads = google_ads.GoogleAds(env, log) if google_ads.configured(env) and state["gads_ok"] else None
+    if state["next"] == 0:
+        serp_on = p["serp_kd"] and kdlib.serp_provider(env) is not None
+        log(f"Sources: {'Autocomplete' if p['use_autocomplete'] else ''}" + (" + Google Ads API" if gads else "")
+            + (f" + {be.label}" if be.paid else "") + (" + in-house KD" if serp_on else ""))
+        if be.paid and be.label not in state["used"]:
+            state["used"].append(be.label)
 
     def missing(field):
         return [k for k, r in rows.items() if r[field] is None]
 
-    if use_autocomplete:
-        step("autocomplete")
+    if name == "autocomplete":
         for seed in seeds:
-            ac = autocomplete(seed, gl=cc, hl=lang, deep=deep)
-            log(f"Autocomplete '{seed}'{' (deep)' if deep else ''}: {len(ac)} ideas")
+            ac = autocomplete(seed, gl=cc, hl=lang, deep=p["deep"])
+            log(f"Autocomplete '{seed}'{' (deep)' if p['deep'] else ''}: {len(ac)} ideas")
             for k in ac:
                 merge(rows, empty_row(k, "autocomplete"))
 
-    if be.paid or gads:
-        step("ideas")
+    elif name == "ideas":
         if gads:
             try:
-                ideas = gads.ideas(seeds, loc, lang, limit=planner_limit)
+                ideas = gads.ideas(seeds, loc, lang, limit=p["planner_limit"])
                 on_topic = [r for r in ideas if relevant(r["keyword"], seeds)]
                 log(f"Google Keyword Planner ideas: {len(on_topic)} on-topic (of {len(ideas)})")
                 for r in on_topic:
                     merge(rows, r)
-                used.append("Google Ads API")
+                if "Google Ads API" not in state["used"]:
+                    state["used"].append("Google Ads API")
             except Exception as e:
                 log(f"  ! Google Ads ideas failed: {e}")
-                gads = None
+                state["gads_ok"] = False
         if be.paid:
             log(f"Fetching keyword ideas for {len(seeds)} seed(s)...")
             for r in be.ideas(seeds, ctx):
                 merge(rows, r)
 
-    if gads:
-        step("volume")
+    elif name == "volume":
         todo = missing("volume")
-        if todo:
+        if gads and todo:
             log(f"Google Ads volumes for {len(todo)} keywords (free)...")
             try:
                 for r in gads.metrics(todo, loc, lang):
                     merge(rows, r)
+                if "Google Ads API" not in state["used"]:
+                    state["used"].append("Google Ads API")
             except Exception as e:
                 log(f"  ! Google Ads volumes failed: {e}")
 
-    if be.paid and not be.can_enrich:
-        n = len(missing("volume"))
-        if n and not gads:
-            log(f"{n} Autocomplete keywords have no volume yet. Connect the Google Ads API (free) to fill them in.")
-    if be.paid and be.can_enrich:
-        step("enrich")
+    elif name == "enrich":
         todo = [k for k, r in rows.items() if r["volume"] is None or r["kd"] is None]
         if todo:
             log(f"Metrics for {len(todo)} more keywords...")
             for r in be.enrich(todo, ctx):
                 merge(rows, r)
 
-    out = [r for r in rows.values() if (r["volume"] or 0) >= min_volume or r["volume"] is None and min_volume <= 0]
-    if serp:
-        step("difficulty")
+    elif name == "difficulty":
+        serp = kdlib.serp_provider(env)
+        out = _kept(state)
         try:
-            if kdlib.estimate_kd(out, serp, cc, lang, limit=kd_limit, log=log) or any(r.get("kd_source") for r in out):
-                used.append("in-house KD")
+            if serp and (kdlib.estimate_kd(out, serp, cc, lang, limit=p["kd_limit"], log=log)
+                         or any(r.get("kd_source") for r in out)):
+                if "in-house KD" not in state["used"]:
+                    state["used"].append("in-house KD")
         except Exception as e:
             log(f"  ! In-house KD failed: {e}")
 
-    step("cluster")
+    elif name == "cluster":
+        if be.paid and not be.can_enrich and not gads and missing("volume"):
+            log(f"{len(missing('volume'))} Autocomplete keywords have no volume. Connect the Google Ads API (free) to fill them in.")
+        state["result"] = _finalize(state, be, log)
+
+    state["spent"] = round(state["spent"] + be.spent, 6)
+    for w in be.warnings:
+        if w not in state["warnings"]:
+            state["warnings"].append(w)
+    state["next"] += 1
+    return name
+
+
+def _kept(state):
+    mv = state["params"]["min_volume"]
+    return [r for r in state["rows"].values() if (r["volume"] or 0) >= mv or (r["volume"] is None and mv <= 0)]
+
+
+def research(seeds, log=print, step=noop, **kw):
+    """Run the whole pipeline in one go (CLI). Returns {"meta": {...}, "rows": [...]}."""
+    state = new_job(seeds, **kw)
+    while state["result"] is None:
+        step(state["steps"][state["next"]])
+        run_step(state, log)
+    return state["result"]
+
+
+def _finalize(state, be, log):
+    p, ctx = state["params"], state["ctx"]
+    seeds, cc, loc, lang, min_volume = p["seeds"], ctx["cc"], ctx["loc"], ctx["lang"], p["min_volume"]
+    country_name, used = ctx["country_name"], state["used"]
+    out = _kept(state)
     for r in out:
         if not r["intent"]:
             # word rules first; otherwise advertisers bidding on it means people buy from this search
@@ -800,7 +847,7 @@ def research(seeds, country="in", lang="en", limit=500, depth=1, min_volume=0, u
         "backend": be.kind, "backend_label": " + ".join(used) if used else "Free (Google Autocomplete)",
         "paid": be.paid, "has_metrics": paid_or_free_metrics,
         "created": dt.datetime.now().isoformat(timespec="seconds"),
-        "spent_usd": round(be.spent, 4), "warnings": be.warnings,
+        "spent_usd": round(state["spent"] + be.spent, 4), "warnings": state["warnings"] + be.warnings,
         "keywords": len(out), "with_volume": len(with_vol),
         "total_volume": sum(r["volume"] for r in with_vol),
         "avg_kd": round(sum(kds) / len(kds)) if kds else None,
@@ -814,7 +861,8 @@ def research(seeds, country="in", lang="en", limit=500, depth=1, min_volume=0, u
         if len(r.get("trend") or []) == 12 and r.get("trend_end") in (None, meta["trend_end"]):
             season = [a + b for a, b in zip(season, r["trend"])]
     meta["season"] = season if any(season) else None  # combined monthly demand, for the history cards
-    log(f"Done: {len(out)} keywords, {meta['clusters']} clusters, spent ${be.spent:.4f}")
+    meta["id"] = run_id_for(meta)
+    log(f"Done: {len(out)} keywords, {meta['clusters']} clusters, spent ${meta['spent_usd']:.4f}")
     return {"meta": meta, "rows": out}
 
 
@@ -829,7 +877,7 @@ def run_id_for(meta):
 def save_run(result, out_dir=None):
     out_dir = Path(out_dir or OUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
-    rid = run_id_for(result["meta"])
+    rid = result["meta"].get("id") or run_id_for(result["meta"])
     result["meta"]["id"] = rid
     (out_dir / f"{rid}.json").write_text(json.dumps(result), encoding="utf-8")
     export_xlsx(result, out_dir / f"{rid}.xlsx")
@@ -900,8 +948,9 @@ def export_xlsx(result, path):
     _sheet(wb.create_sheet("Questions"), ["Question", "Volume", "KD", "Intent", "Cluster"],
            [[r["keyword"], r["volume"], r["kd"], r["intent"], r["cluster"]] for r in rows if r["question"]],
            [60, 10, 7, 14, 38])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    wb.save(path)
+    if isinstance(path, (str, Path)):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)  # a path, or a file-like object such as io.BytesIO
 
 
 # ---------------------------------------------------------------- CLI

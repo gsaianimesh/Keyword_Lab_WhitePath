@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Keyword Lab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23111113'/%3E%3Cpath d='M9 21.5l4.5-5.5 3.5 3 6-8' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css">
+  <script>try{var t=localStorage.getItem('kl-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+  <style>
+    body { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; position: relative; }
+    body::before {
+      content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+      background-image: radial-gradient(var(--dot) 1px, transparent 1.2px); background-size: 22px 22px;
+      -webkit-mask-image: radial-gradient(ellipse 50% 50% at 50% 40%, #000 20%, transparent 75%);
+      mask-image: radial-gradient(ellipse 50% 50% at 50% 40%, #000 20%, transparent 75%);
+    }
+    .login { width: 100%; max-width: 380px; padding: 32px 28px 28px; animation: enter .35s var(--ease); }
+    .login .logo { width: 40px; height: 40px; border-radius: 12px; margin-bottom: 22px; }
+    .login h1 { font-size: 24px; letter-spacing: -0.035em; }
+    .login p { margin: 6px 0 24px; color: var(--text-2); font-size: 14px; }
+    .login label { display: block; font-size: 12.5px; font-weight: 500; color: var(--text-2); margin-bottom: 6px; }
+    .login .input { height: 42px; font-size: 15px; }
+    .login .btn { width: 100%; height: 42px; margin-top: 14px; font-size: 14.5px; }
+    .login .err { margin-top: 12px; font-size: 13px; color: var(--kd-vhard); display: none; }
+    .login .err.show { display: block; }
+  </style>
+</head>
+<body>
+  <form class="card login" method="post" action="/login">
+    <span class="logo"><svg viewBox="0 0 32 32" width="19" height="19"><path d="M7 22l5.5-6.5 4 3.5L25 9" stroke="currentColor" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+    <h1>Keyword Lab</h1>
+    <p>Enter the team password to continue.</p>
+    <label for="pw">Password</label>
+    <input class="input" id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button class="btn btn-ink" type="submit">Sign in</button>
+    <div class="err" id="err">That password didn't work. Try again.</div>
+  </form>
+  <script>if (location.search.includes("e=1")) document.getElementById("err").classList.add("show");</script>
+</body>
+</html>

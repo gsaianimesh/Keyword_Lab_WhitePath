@@ -1,0 +1,8 @@
+.env
+.env.*
+.cache/
+output/
+__pycache__/
+*.xlsx
+.git/
+.vercel/
