@@ -69,6 +69,16 @@ Compared against Semrush (100 keywords) and DataForSEO Labs (91 keywords):
 
 Volume is as good as the paid tools. KD is a usable easy/medium/hard guide but not Semrush-grade on fine ordering; for that, run Full metrics (DataForSEO KD) on the shortlist.
 
+## Rank tracker
+
+Weekly Google positions for your domain (and up to 5 competitors) on a keyword list, like Ahrefs Rank Tracker.
+
+- **Projects**: domain, competitors, country (optional city), depth (top 10/30/50/100). Add keywords by pasting, or select keywords in a research result and click **Track rankings**.
+- **Checks**: Serper (Google results). Google returns 10 results per request, so each page costs one Serper credit; a check stops as soon as your domain and all competitors are found. Keywords you rank for on page 1 cost 1 credit; not ranking in the top 30 costs 3.
+- **Schedule**: a Vercel cron calls `/api/cron/rank` daily (authenticated with `CRON_SECRET`); any keyword last checked 7+ days ago is re-checked, so each keyword refreshes weekly. **Check now** runs immediately.
+- **Dashboard**: visibility (CTR-weighted share of clicks), average position, top 3/top 10, movement since last check, weekly charts, you vs competitors, per-keyword history and the top 10 at the last check.
+- Tables: `rt_projects`, `rt_keywords`, `rt_checks` (`schema.sql`). Needs `DATABASE_URL` and `SERPER_API_KEY`.
+
 ## Deploy (Vercel + Neon)
 
 - **History** lives in Neon Postgres when `DATABASE_URL` is set (pooled URL); otherwise in `output/`. Apply the schema with `python migrate.py` (uses the direct URL); `--import-local` copies `output/*.json` searches in.

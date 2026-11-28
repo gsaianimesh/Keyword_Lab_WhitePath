@@ -24,6 +24,10 @@
       New search
       <kbd>/</kbd>
     </a>
+    <nav class="side-nav" aria-label="Sections">
+      <a href="#/" data-nav="research"><svg viewBox="0 0 20 20" width="16" height="16"><circle cx="9" cy="9" r="5.6" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M13.3 13.3L16.5 16.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Keyword research</a>
+      <a href="#/rank" data-nav="rank"><svg viewBox="0 0 20 20" width="16" height="16"><path d="M3.5 15.5h13M5.5 12.5l3-3.5 2.5 2 4-5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Rank tracker</a>
+    </nav>
     <nav class="history" id="history"></nav>
     <div class="sources" id="sources"></div>
     <div class="side-foot">
@@ -177,9 +181,12 @@
         <div id="body"></div>
       </section>
     </section>
+    <!-- ============================================================ rank tracker -->
+    <section class="view" id="view-rank" hidden><div id="rankRoot"></div></section>
   </main>
 </div>
 
+<div class="modal-scrim" id="modalScrim" hidden><div class="modal card" id="modal" role="dialog" aria-modal="true"></div></div>
 <div class="drawer-scrim" id="drawerScrim"></div>
 <aside class="drawer" id="drawer" aria-hidden="true" aria-label="Keyword details"></aside>
 <div class="selbar" id="selbar" hidden></div>

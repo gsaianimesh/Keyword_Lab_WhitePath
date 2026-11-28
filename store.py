@@ -9,8 +9,10 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 RUN_ID = re.compile(r"^[a-z0-9-]+_[a-z]{2}_\d{8}-\d{6}$")
@@ -84,12 +86,20 @@ class PgStore:
 
     def __init__(self, url):
         import psycopg  # only needed when a database is configured; tables come from schema.sql (migrate.py)
+        from psycopg_pool import ConnectionPool
         self.psycopg = psycopg
         self.url = url
+        # A small shared pool: requests reuse warm connections instead of paying TLS setup every time.
+        # max_idle closes connections before Neon's pooler / scale-to-zero drops them underneath us.
+        # prepare_threshold=None: required behind Neon's pooled (PgBouncer, transaction mode) endpoint.
+        self.pool = ConnectionPool(url, min_size=0, max_size=6, max_idle=45, timeout=30, open=True,
+                                   kwargs={"autocommit": True, "prepare_threshold": None, "connect_timeout": 15},
+                                   check=ConnectionPool.check_connection if not os.environ.get("VERCEL") else None)
 
+    @contextmanager
     def _conn(self):
-        # prepare_threshold=None: works through Neon's pooled (PgBouncer) endpoint
-        return self.psycopg.connect(self.url, autocommit=True, prepare_threshold=None, connect_timeout=15)
+        with self.pool.connection() as c:
+            yield c
 
     def save_run(self, result):
         from psycopg.types.json import Jsonb

@@ -20,3 +20,39 @@ create table if not exists kl_jobs (
   job     jsonb not null
 );
 create index if not exists kl_jobs_updated on kl_jobs (updated);
+
+-- Rank tracker -------------------------------------------------------------------------------
+create table if not exists rt_projects (
+  id           text primary key,
+  name         text not null,
+  domain       text not null,
+  competitors  jsonb not null default '[]',
+  country      text not null default 'in',
+  lang         text not null default 'en',
+  location     text,
+  depth        int not null default 30,          -- check positions 1..depth (10 per Serper credit)
+  created      timestamptz not null default now(),
+  last_checked timestamptz,
+  last_error   text
+);
+
+create table if not exists rt_keywords (
+  id         bigserial primary key,
+  project_id text not null references rt_projects(id) on delete cascade,
+  keyword    text not null,
+  volume     int,
+  created    timestamptz not null default now(),
+  unique (project_id, keyword)
+);
+
+-- One row per keyword per day; weekly checks build the history.
+create table if not exists rt_checks (
+  keyword_id  bigint not null references rt_keywords(id) on delete cascade,
+  checked_on  date not null,
+  position    int,          -- null = not found within the project's depth
+  url         text,
+  competitors jsonb,        -- {"competitor.com": position|null}
+  serp        jsonb,        -- top 10 results at check time
+  primary key (keyword_id, checked_on)
+);
+create index if not exists rt_checks_recent on rt_checks (checked_on);

@@ -82,6 +82,8 @@ const icon = {
   info: '<svg viewBox="0 0 20 20" width="17" height="17"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M10 9v5M10 6.2v.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   warn: '<svg viewBox="0 0 20 20" width="17" height="17"><path d="M10 3l8 14H2L10 3z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M10 8.5v3.5M10 14.6v.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   filter: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M3.5 5h13l-5 6v4.5l-3-1.5v-3z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>',
+  plus: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M10 4.5v11M4.5 10h11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  track: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M3.5 15.5h13M5.5 12.5l3-3.5 2.5 2 4-5" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 /* ================================================================ small visual atoms */
@@ -284,6 +286,7 @@ function setTheme(t) {
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem("kl-theme", t); } catch {}
   if (state.run && !$("#view-run").hidden) renderCharts();
+  if (rk.p && !$("#view-rank").hidden) drawRankCharts();
 }
 $("#themeBtn").addEventListener("click", () => {
   const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -302,13 +305,15 @@ addEventListener("keydown", (e) => {
   if (e.key === "/" && !typing) {
     e.preventDefault();
     if (!$("#view-run").hidden) $("#fQ").focus();
+    else if (!$("#view-rank").hidden && $("#rkQ")) $("#rkQ").focus();
     else { if (location.hash && location.hash !== "#/") location.hash = "#/"; setTimeout(() => $("#seedInput").focus(), 30); }
   }
 });
 
 /* ================================================================ routing */
 function show(view) {
-  for (const v of ["home", "job", "run"]) $("#view-" + v).hidden = v !== view;
+  for (const v of ["home", "job", "run", "rank"]) $("#view-" + v).hidden = v !== view;
+  for (const a of $$(".side-nav a")) a.classList.toggle("on", (a.dataset.nav === "rank") === (view === "rank"));
   sidebar(false);
   closeDrawer();
   hideTip();
@@ -319,6 +324,7 @@ function route() {
   const [, kind, id, tab] = (location.hash.slice(1) || "/").split("/");
   if (kind === "run" && id) showRun(decodeURIComponent(id), tab);
   else if (kind === "job" && id) showJob(id);
+  else if (kind === "rank") showRank(id);
   else showHome();
   renderHistory();
 }
@@ -333,6 +339,15 @@ const activeRunId = () => { const m = location.hash.match(/^#\/run\/([^/]+)/); r
 
 function renderHistory() {
   const el = $("#history");
+  if (location.hash.startsWith("#/rank")) { // tracker mode: list projects
+    const ps = rk.projects || [], act = (location.hash.match(/^#\/rank\/([^/]+)/) || [])[1];
+    el.innerHTML = `<div class="h-group">Projects</div>` + (ps.length ? ps.map((p) => `
+      <a class="h-item ${encodeURIComponent(p.id) === act ? "active" : ""}" href="#/rank/${encodeURIComponent(p.id)}">
+        <div class="h-title">${esc(p.name)}</div>
+        <div class="h-sub"><span class="cc">${esc(p.country)}</span><span>${esc(p.domain)}</span><span>· ${p.keywords} kw</span></div></a>`).join("")
+      : '<div class="h-empty">No projects yet.</div>');
+    return;
+  }
   if (!state.runs.length) { el.innerHTML = '<div class="h-empty">Your searches will appear here.</div>'; return; }
   const today = dayKey(new Date()), yest = dayKey(new Date(Date.now() - 864e5)), act = activeRunId();
   const groups = {};
@@ -643,6 +658,7 @@ function renderCharts() {
 }
 const chartsRO = new ResizeObserver(debounce(() => { if (!$("#view-run").hidden) renderCharts(); }, 120));
 chartsRO.observe($("#charts"));
+new ResizeObserver(debounce(() => { if (!$("#view-rank").hidden && rk.p) drawRankCharts(); }, 120)).observe($("#view-rank"));
 
 /* ================================================================ filters */
 function renderFilterChips() {
@@ -829,11 +845,13 @@ $("#body").addEventListener("change", (e) => {
 function renderSelection() {
   const n = state.selected.size, el = $("#selbar");
   el.hidden = !n || $("#view-run").hidden;
-  if (n) el.innerHTML = `<span class="n">${fmt.format(n)} selected</span><button data-act="copy">Copy</button><button data-act="csv">Export CSV</button><button data-act="clear">Clear</button>`;
+  if (n) el.innerHTML = `<span class="n">${fmt.format(n)} selected</span><button data-act="track">${icon.track} Track rankings</button><button data-act="copy">Copy</button><button data-act="csv">Export CSV</button><button data-act="clear">Clear</button>`;
 }
 $("#selbar").addEventListener("click", (e) => {
   const a = e.target.closest("[data-act]")?.dataset.act;
+  if (!a || !state.run) return;
   const rows = state.run.rows.filter((r) => state.selected.has(r.keyword));
+  if (a === "track") return trackFromResearch(rows.map((r) => r.keyword), state.run.meta);
   if (a === "copy") copy(rows.map((r) => r.keyword).join("\n"), `Copied ${rows.length} keywords`);
   if (a === "csv") downloadCsv(rows, "selected");
   if (a === "clear") { state.selected.clear(); renderBody(); }
@@ -923,6 +941,538 @@ $("#delBtn").addEventListener("click", async () => {
   location.hash = "#/";
   toast("Search deleted");
 });
+
+/* ================================================================ rank tracker */
+const RK_BUCKETS = [ // ordinal blue ramp (validated), "not ranking" neutral
+  { key: "top3", label: "Top 3", c: "var(--rk-1)" },
+  { key: "top10", label: "4–10", c: "var(--rk-2)" },
+  { key: "top30", label: "11–30", c: "var(--rk-3)" },
+  { key: "top100", label: "31–100", c: "var(--rk-4)" },
+  { key: "none", label: "Not ranking", c: "var(--rk-none)" },
+];
+const rk = { projects: null, p: null, sort: { key: "position", dir: "asc" }, f: { q: "", bucket: null, move: null }, shown: PAGE, sel: new Set(), checking: false };
+const weekLabel = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+const bucketOf = (p) => p == null ? "none" : p <= 3 ? "top3" : p <= 10 ? "top10" : p <= 30 ? "top30" : "top100";
+const pathOf = (u) => { try { const x = new URL(u); return (x.pathname + x.search) || "/"; } catch { return u || ""; } };
+
+function moveOf(k) {
+  if (!k.has_prev) return null;
+  if (k.prev == null && k.position == null) return null;
+  if (k.prev == null) return { kind: "new" };
+  if (k.position == null) return { kind: "lost" };
+  const d = k.prev - k.position;
+  return d === 0 ? null : { kind: d > 0 ? "up" : "down", d: Math.abs(d) };
+}
+function deltaChip(m) {
+  if (!m) return '<span class="dl flat">–</span>';
+  if (m.kind === "new") return '<span class="dl up">New</span>';
+  if (m.kind === "lost") return '<span class="dl down">Lost</span>';
+  return `<span class="dl ${m.kind}">${m.kind === "up" ? "▲" : "▼"} ${m.d}</span>`;
+}
+function kpiDelta(cur, prev, { lowerBetter = false, suffix = "", digits = 0 } = {}) {
+  if (cur == null || prev == null) return "";
+  const d = cur - prev;
+  if (Math.abs(d) < 0.05) return '<span class="dl flat">no change</span>';
+  const good = lowerBetter ? d < 0 : d > 0; // arrow shows better/worse (like Ahrefs), not the raw sign
+  return `<span class="dl ${good ? "up" : "down"}" title="${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(digits)} vs previous week">${good ? "▲" : "▼"} ${Math.abs(d).toFixed(digits)}${suffix}</span>`;
+}
+
+async function loadProjects() {
+  try { rk.projects = await api("/api/rank/projects"); } catch (e) { rk.projects = []; rk.error = e.message; }
+  return rk.projects;
+}
+
+async function showRank(id) {
+  show("rank");
+  const root = $("#rankRoot");
+  if (state.config.storage !== "postgres") {
+    root.innerHTML = `<div class="card rk-empty"><h2>Rank tracker needs the database</h2><p>Set <code>DATABASE_URL</code> to a Postgres (Neon) database, then run <code>python migrate.py</code>.</p></div>`;
+    return;
+  }
+  if (id === "new") {
+    if (!rk.projects) loadProjects().then(renderHistory);
+    return rankNewForm(state.rankPrefill || {});
+  }
+  if (id) return rankProject(decodeURIComponent(id));
+  root.innerHTML = '<div class="empty">Loading…</div>';
+  await loadProjects();
+  renderHistory();
+  rankHome();
+}
+
+function rankHome() {
+  const root = $("#rankRoot"), ps = rk.projects || [];
+  const head = `<header class="run-head"><div class="run-title"><div class="crumbs"><span class="tag">Weekly Google positions</span></div><h1>Rank tracker</h1></div>
+    <div class="run-actions"><a class="btn btn-ink" href="#/rank/new">${icon.plus} New project</a></div></header>`;
+  if (!ps.length) {
+    root.innerHTML = head + `<div class="card rk-empty">
+      <div class="rk-empty-ic"><svg viewBox="0 0 20 20" width="22" height="22"><path d="M3.5 15.5h13M5.5 12.5l3-3.5 2.5 2 4-5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <h2>Track where you rank on Google</h2>
+      <p>Add your domain and the keywords you care about. Positions are checked every week, with your competitors alongside, so you can see what moved and why.</p>
+      <a class="btn btn-ink" href="#/rank/new">${icon.plus} Create your first project</a></div>`;
+    return;
+  }
+  root.innerHTML = head + `<div class="rk-grid">${ps.map((p) => {
+    const s = p.summary, pv = p.previous;
+    const vis = (p.timeline || []).map((t) => t.visibility);
+    return `<a class="card rk-card" href="#/rank/${encodeURIComponent(p.id)}">
+      <div class="rk-card-top"><img src="${favicon(p.domain)}" alt="" onerror="this.style.visibility='hidden'"><div><div class="t">${esc(p.name)}</div><div class="d">${esc(p.domain)}</div></div><span class="cc">${esc(p.country)}</span></div>
+      <div class="rk-card-stats">
+        <div><span>Visibility</span><b>${s ? s.visibility + "%" : "—"}</b>${s && pv ? kpiDelta(s.visibility, pv.visibility, { suffix: "", digits: 1 }) : ""}</div>
+        <div><span>Avg. position</span><b>${s && s.avg != null ? s.avg : "—"}</b>${s && pv ? kpiDelta(s.avg, pv.avg, { lowerBetter: true, digits: 1 }) : ""}</div>
+        <div><span>Top 10</span><b>${s ? s.top10 : "—"}</b>${s && pv ? kpiDelta(s.top10, pv.top10) : ""}</div>
+      </div>
+      <div class="r-spark">${vis.length > 1 ? spark(vis, 300, 36).replace('width="300" height="36"', 'preserveAspectRatio="none"') : ""}</div>
+      <div class="r-stats"><span><b>${fmt.format(p.keywords)}</b> keywords</span><span>${p.last_checked ? "checked " + ago(p.last_checked) : "not checked yet"}</span></div>
+    </a>`;
+  }).join("")}</div>`;
+}
+
+/* ---------------------------------------------------------------- new project */
+function rankNewForm(pre) {
+  state.rankPrefill = null;
+  const kws = (pre.keywords || []).join("\n");
+  $("#rankRoot").innerHTML = `
+    <header class="run-head"><div class="run-title"><div class="crumbs"><a class="tag" href="#/rank">← Rank tracker</a></div><h1>New project</h1></div></header>
+    <form class="card rk-form" id="rkForm" autocomplete="off">
+      <div class="rk-form-grid">
+        <label class="field"><span>Your domain</span><input class="input" name="domain" placeholder="example.com" required value="${esc(pre.domain || "")}"></label>
+        <label class="field"><span>Project name <em>optional</em></span><input class="input" name="name" placeholder="e.g. Main site, India" value="${esc(pre.name || "")}"></label>
+        <label class="field"><span>Country</span><span class="select"><select name="country">${state.config.countries.map((c) => `<option value="${c.code}" ${c.code === (pre.country || "in") ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></span></label>
+        <label class="field"><span>Language</span><span class="select"><select name="lang">${state.config.languages.map((l) => `<option value="${l.code}" ${l.code === (pre.lang || "en") ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select></span></label>
+        <label class="field"><span>City <em>optional</em></span><input class="input" name="location" placeholder="e.g. Mumbai, Maharashtra, India"></label>
+        <div class="field"><span>Track positions</span><div class="segmented" id="rkDepth">${[10, 30, 50, 100].map((d) => `<button type="button" data-v="${d}" class="${d === 30 ? "on" : ""}">Top ${d}</button>`).join("")}</div></div>
+        <label class="field span2"><span>Competitors <em>optional, up to 5, comma-separated</em></span><input class="input" name="competitors" placeholder="competitor-one.com, competitor-two.in"></label>
+        <label class="field span2"><span>Keywords <em>one per line</em> <b id="rkKwCount"></b></span><textarea class="input" name="keywords" rows="9" placeholder="corporate gifting&#10;diwali gifts for employees&#10;…">${esc(kws)}</textarea></label>
+      </div>
+      <div class="form-foot"><div class="cost" id="rkCost"></div><button class="btn btn-ink btn-lg" type="submit" id="rkCreate">Create & run first check</button></div>
+    </form>`;
+  const form = $("#rkForm");
+  let depth = 30;
+  const upd = () => {
+    const n = form.keywords.value.split("\n").map((s) => s.trim()).filter(Boolean).length;
+    const comps = form.competitors.value.split(/[,\s]+/).filter(Boolean).length;
+    $("#rkKwCount").textContent = n ? `· ${n}` : "";
+    const max = n * (depth / 10);
+    $("#rkCost").innerHTML = !n
+      ? `<span class="dot"></span><span>Add keywords to see how many Serper searches each weekly check uses</span>`
+      : `<span class="dot on"></span><span>Each weekly check uses <b>${fmt.format(n)}–${fmt.format(max)}</b> Serper searches (fewer when you rank on page 1) · at most <b>${fmt.format(Math.round(max * 4.3))}</b> a month</span>`;
+  };
+  $("#rkDepth").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    depth = +b.dataset.v;
+    for (const x of $("#rkDepth").children) x.classList.toggle("on", x === b);
+    upd();
+  });
+  form.addEventListener("input", upd);
+  upd();
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("#rkCreate"); btn.disabled = true; btn.textContent = "Creating…";
+    try {
+      const r = await api("/api/rank/projects", { method: "POST", body: JSON.stringify({
+        name: form.name.value, domain: form.domain.value, country: form.country.value, lang: form.lang.value,
+        location: form.location.value, depth, competitors: form.competitors.value.split(/[,\s]+/).filter(Boolean),
+        keywords: form.keywords.value.split("\n"),
+      }) });
+      rk.projects = null;
+      location.hash = "#/rank/" + encodeURIComponent(r.id);
+      setTimeout(() => runCheck(r.id), 400);
+    } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = "Create & run first check"; }
+  });
+}
+
+/* ---------------------------------------------------------------- project dashboard */
+async function rankProject(pid, keepState) {
+  const root = $("#rankRoot");
+  if (!rk.p || rk.p.id !== pid) root.innerHTML = '<div class="empty">Loading…</div>';
+  let p;
+  try { p = await api("/api/rank/projects/" + encodeURIComponent(pid)); }
+  catch { root.innerHTML = '<div class="empty"><b>Project not found</b>It may have been deleted.</div>'; return; }
+  if (!keepState || !rk.p || rk.p.id !== pid) { rk.f = { q: "", bucket: null, move: null }; rk.sel.clear(); rk.shown = PAGE; rk.sort = { key: "position", dir: "asc" }; }
+  rk.p = p;
+  if (!rk.projects) loadProjects().then(renderHistory); else renderHistory();
+  renderProject();
+}
+
+function renderProject() {
+  const p = rk.p, tl = p.timeline || [], s = tl.at(-1), pv = tl.at(-2);
+  const country = (state.config.countries.find((c) => c.code === p.country) || {}).name || p.country;
+  const moves = p.keywords.map(moveOf).filter(Boolean);
+  const up = moves.filter((m) => m.kind === "up" || m.kind === "new").length, down = moves.filter((m) => m.kind === "down" || m.kind === "lost").length;
+  $("#rankRoot").innerHTML = `
+    <header class="run-head">
+      <div class="run-title">
+        <div class="crumbs"><a class="tag" href="#/rank">← Rank tracker</a><span class="tag"><span class="cc">${esc(p.country)}</span>${esc(p.location || country)}</span><span class="tag">Top ${p.depth} · weekly</span>
+          <span>${p.last_checked ? "Last checked " + ago(p.last_checked) : "Not checked yet"}</span></div>
+        <h1 class="rk-title"><img src="${favicon(p.domain)}" alt="" onerror="this.style.visibility='hidden'">${esc(p.domain)}</h1>
+        ${p.name && p.name !== p.domain ? `<div class="seed-list"><span>${esc(p.name)}</span></div>` : ""}
+      </div>
+      <div class="run-actions">
+        <button class="btn" id="rkAdd">${icon.plus} Add keywords</button>
+        <button class="btn btn-ink" id="rkCheck" ${rk.checking ? "disabled" : ""}>${rk.checking ? "Checking…" : "Check now"}</button>
+        <button class="icon-btn bordered danger" id="rkDel" title="Delete project" aria-label="Delete project"><svg viewBox="0 0 20 20" width="15" height="15"><path d="M4 6h12M8 6V4.5h4V6m-6 0l.8 9.5h6.4L14 6" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </header>
+    ${p.last_error ? `<div class="banner warn">${icon.warn}<div><b>Last check had errors.</b> ${esc(p.last_error)}</div></div>` : ""}
+    ${!s ? `<div class="banner info">${icon.info}<div><b>No positions yet.</b> Click <b>Check now</b> to run the first check. After that, positions refresh automatically every week.</div></div>` : ""}
+    <div class="kpis">
+      <div class="card kpi"><div class="k">Visibility</div><div class="v">${s ? s.visibility + "%" : "—"}${s && pv ? kpiDelta(s.visibility, pv.visibility, { digits: 1, suffix: " pts" }) : ""}</div><div class="s">Share of the clicks these keywords could send you</div></div>
+      <div class="card kpi"><div class="k">Average position</div><div class="v">${s && s.avg != null ? s.avg : "—"}${s && pv ? kpiDelta(s.avg, pv.avg, { lowerBetter: true, digits: 1 }) : ""}</div><div class="s">${s ? `Across <b>${s.ranked}</b> of ${s.total} keywords ranking in the top ${p.depth}` : "—"}</div></div>
+      <div class="card kpi"><div class="k">In the top 10</div><div class="v">${s ? s.top10 : "—"}<small>${s ? " / " + s.total : ""}</small>${s && pv ? kpiDelta(s.top10, pv.top10) : ""}</div><div class="s">${s ? `<b>${s.top3}</b> in the top 3 · est. <b>${fmtC.format(s.traffic)}</b> visits/mo` : "—"}</div></div>
+      <div class="card kpi"><div class="k">Since last check</div><div class="v rk-moves"><span class="dl up">▲ ${up}</span><span class="dl down">▼ ${down}</span></div><div class="s">${pv ? "Keywords that moved up or down (incl. new and lost)" : "Movement shows after the second weekly check"}</div></div>
+    </div>
+    <div class="charts">
+      <section class="card chart-card"><div class="c-head"><div><h3>Visibility over time</h3><p>Weekly · share of possible clicks</p></div><div class="c-note">This week<b>${s ? s.visibility + "%" : "—"}</b></div></div><div class="plot" id="rkVis"></div></section>
+      <section class="card chart-card"><div class="c-head"><div><h3>Positions</h3><p>Keywords by ranking group each week</p></div></div>
+        <div class="legend">${RK_BUCKETS.map((b) => `<span style="--c:${b.c}">${b.label}</span>`).join("")}</div><div class="plot" id="rkDist"></div></section>
+    </div>
+    ${p.sov && p.sov.length > 1 ? `<section class="card rk-sov"><div class="c-head"><div><h3>You vs. competitors</h3><p>Latest check, same keywords</p></div></div>
+      <div class="sov-rows">${(() => { const mx = Math.max(1, ...p.sov.map((x) => x.visibility)); return p.sov.sort((a, b) => b.visibility - a.visibility).map((x) => `
+        <div class="sov-row ${x.you ? "you" : ""}"><span class="sd"><img src="${favicon(x.domain)}" alt="" onerror="this.style.visibility='hidden'">${esc(x.domain)}${x.you ? '<em>You</em>' : ""}</span>
+          <span class="sb"><i style="width:${Math.max(2, (x.visibility / mx) * 100)}%"></i></span><span class="sv">${x.visibility}%</span>
+          <span class="sm">avg <b>${x.avg ?? "—"}</b></span><span class="sm">top 10 <b>${x.top10}</b></span></div>`).join(""); })()}</div></section>` : ""}
+    <section class="card results" id="rkResults">
+      <div class="results-head"><div class="tabs"><span class="tab on">Keywords <span class="n">${p.keywords.length}</span></span></div>
+        <div class="search-sm"><svg viewBox="0 0 20 20" width="15" height="15"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M13.3 13.3L16.5 16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><input id="rkQ" placeholder="Filter keywords" value="${esc(rk.f.q)}"></div></div>
+      <div class="toolbar" id="rkFilters"></div>
+      <div id="rkBody"></div>
+    </section>`;
+  $("#rkCheck").onclick = () => runCheck(p.id);
+  $("#rkAdd").onclick = () => addKeywordsModal(p);
+  $("#rkDel").onclick = async () => {
+    if (!confirm(`Delete the project for ${p.domain}? Its keywords and position history are deleted too.`)) return;
+    await api("/api/rank/projects/" + encodeURIComponent(p.id), { method: "DELETE" });
+    rk.projects = null; rk.p = null; location.hash = "#/rank"; toast("Project deleted");
+  };
+  $("#rkQ").addEventListener("input", debounce(() => { rk.f.q = $("#rkQ").value.trim().toLowerCase(); rk.shown = PAGE; renderRkTable(); }));
+  drawRankCharts();
+  renderRkFilters();
+  renderRkTable();
+}
+
+function drawRankCharts() {
+  const p = rk.p; if (!p) return;
+  const tl = p.timeline || [], vis = $("#rkVis"), dist = $("#rkDist");
+  if (!vis) return;
+  if (!tl.length) { vis.innerHTML = dist.innerHTML = '<div class="c-empty">Appears after the first check.</div>'; return; }
+  drawWeekly(vis, tl.map((t) => t.visibility), tl.map((t) => weekLabel(t.week)), (v) => `${v}%`, "Visibility");
+  drawStacked(dist, tl);
+}
+
+/* Line over weeks (single series). One point -> a dot with its label. */
+function drawWeekly(el, values, labels, f, name) {
+  const W = Math.max(260, el.clientWidth), H = 190, m = { l: 40, r: 16, t: 22, b: 24 };
+  const max = Math.max(...values, 1), ticks = niceTicks(max, 4), yMax = ticks.at(-1);
+  const iw = W - m.l - m.r, ih = H - m.t - m.b, n = values.length;
+  const x = (i) => n === 1 ? m.l + iw / 2 : m.l + (i * iw) / (n - 1);
+  const y = (v) => m.t + (1 - v / yMax) * ih;
+  const pts = values.map((v, i) => [x(i), y(v)]);
+  const line = pts.map((q, i) => (i ? "L" : "M") + q[0].toFixed(1) + " " + q[1].toFixed(1)).join("");
+  const step = Math.ceil(n / Math.max(2, Math.floor(iw / 60)));
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${name} by week">
+    <g class="grid">${ticks.slice(1).map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}"/>`).join("")}</g>
+    <line class="base" x1="${m.l}" x2="${W - m.r}" y1="${y(0)}" y2="${y(0)}"/>
+    ${ticks.map((t) => `<text class="tick" x="${m.l - 8}" y="${y(t) + 4}" text-anchor="end">${f(t)}</text>`).join("")}
+    ${labels.map((l, i) => (i % step === 0 || i === n - 1) ? `<text class="tick" x="${x(i)}" y="${H - 5}" text-anchor="${n === 1 ? "middle" : i === 0 ? "start" : i === n - 1 ? "end" : "middle"}">${l}</text>` : "").join("")}
+    ${n > 1 ? `<path class="area" d="${line}L${x(n - 1)} ${y(0)}L${x(0)} ${y(0)}Z"/><path class="line" d="${line}"/>` : ""}
+    <circle class="pt" cx="${pts[n - 1][0]}" cy="${pts[n - 1][1]}" r="4"/>
+    <text class="lbl" x="${pts[n - 1][0]}" y="${pts[n - 1][1] - 10}" text-anchor="${n === 1 ? "middle" : "end"}">${f(values[n - 1])}</text>
+    <rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}"/></svg>`;
+  const svg = el.querySelector("svg"), hit = el.querySelector(".hit");
+  hit.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W;
+    const i = n === 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round(((px - m.l) / iw) * (n - 1))));
+    showTip(tipRows(`Week of ${labels[i]}`, [[name, f(values[i])]]), e.clientX, e.clientY);
+  });
+  hit.addEventListener("mouseleave", hideTip);
+}
+
+/* Stacked columns: keywords per ranking group per week (ordinal ramp + legend). */
+function drawStacked(el, tl) {
+  const W = Math.max(260, el.clientWidth), H = 170, m = { l: 34, r: 8, t: 8, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b, n = tl.length;
+  const total = Math.max(...tl.map((t) => t.total), 1), ticks = niceTicks(total, 3), yMax = ticks.at(-1);
+  const band = iw / Math.max(n, 6), bw = Math.min(24, band - 8);
+  const y = (v) => m.t + (1 - v / yMax) * ih;
+  const step = Math.ceil(n / Math.max(2, Math.floor(iw / 56)));
+  let cols = "";
+  tl.forEach((t, i) => {
+    const x0 = m.l + i * band + (band - bw) / 2;
+    let acc = 0;
+    const segs = RK_BUCKETS.map((b) => ({ b, v: t.dist[b.key] || 0 })).filter((s) => s.v > 0);
+    segs.forEach((s, j) => {
+      const top = y(acc + s.v), bot = y(acc), h = Math.max(0, bot - top - (j < segs.length - 1 ? 2 : 0));
+      const yTop = bot - h - (j < segs.length - 1 ? 0 : 0);
+      const r = j === segs.length - 1 ? Math.min(4, h) : 0;
+      cols += r
+        ? `<path d="M${x0} ${bot}V${bot - h + r}Q${x0} ${bot - h} ${x0 + r} ${bot - h}H${x0 + bw - r}Q${x0 + bw} ${bot - h} ${x0 + bw} ${bot - h + r}V${bot}Z" fill="${s.b.c}"/>`
+        : `<rect x="${x0}" y="${bot - h}" width="${bw}" height="${h}" fill="${s.b.c}"/>`;
+      acc += s.v;
+    });
+    if (i % step === 0 || i === n - 1) cols += `<text class="tick" x="${x0 + bw / 2}" y="${H - 5}" text-anchor="middle">${weekLabel(t.week)}</text>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Keywords by ranking group per week">
+    <g class="grid">${ticks.slice(1).map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}"/>`).join("")}</g>
+    ${ticks.map((t) => `<text class="tick" x="${m.l - 7}" y="${y(t) + 4}" text-anchor="end">${t}</text>`).join("")}
+    ${cols}<line class="base" x1="${m.l}" x2="${W - m.r}" y1="${y(0)}" y2="${y(0)}"/>
+    <rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}"/></svg>`;
+  const svg = el.querySelector("svg"), hit = el.querySelector(".hit");
+  hit.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W;
+    const i = Math.floor((px - m.l) / band);
+    if (i < 0 || i >= n) return hideTip();
+    const t = tl[i];
+    showTip(tipRows(`Week of ${weekLabel(t.week)}`, RK_BUCKETS.map((b) => [b.label, t.dist[b.key] || 0])), e.clientX, e.clientY);
+  });
+  hit.addEventListener("mouseleave", hideTip);
+}
+
+function renderRkFilters() {
+  const ks = rk.p.keywords, counts = {};
+  for (const k of ks) { const b = bucketOf(k.position); counts[b] = (counts[b] || 0) + 1; }
+  const chip = (attr, v, label, on, c) => `<button class="f-chip ${on ? "on" : ""}" ${attr}="${v}">${c ? `<span class="sw" style="--c:${c}"></span>` : ""}${label}</button>`;
+  $("#rkFilters").innerHTML = `<div class="chip-group">${RK_BUCKETS.map((b) => chip("data-bk", b.key, `${b.label} <span class="muted">${counts[b.key] || 0}</span>`, rk.f.bucket === b.key, b.c)).join("")}</div>
+    <span class="tb-sep"></span><div class="chip-group">${chip("data-mv", "up", "▲ Improved", rk.f.move === "up")}${chip("data-mv", "down", "▼ Declined", rk.f.move === "down")}</div>
+    ${rk.f.bucket || rk.f.move || rk.f.q ? '<button class="link-btn" data-reset>Reset</button>' : ""}`;
+}
+
+function rkFiltered() {
+  const f = rk.f;
+  return rk.p.keywords.filter((k) => {
+    if (f.q && !k.keyword.includes(f.q)) return false;
+    if (f.bucket && bucketOf(k.position) !== f.bucket) return false;
+    if (f.move) { const m = moveOf(k); if (!m) return false; if (f.move === "up" && !["up", "new"].includes(m.kind)) return false; if (f.move === "down" && !["down", "lost"].includes(m.kind)) return false; }
+    return true;
+  });
+}
+function rkSorted(rows) {
+  const { key, dir } = rk.sort, mul = dir === "asc" ? 1 : -1;
+  const val = (k) => key === "change" ? (() => { const m = moveOf(k); return !m ? 0 : m.kind === "up" ? m.d : m.kind === "down" ? -m.d : m.kind === "new" ? 100 : -100; })() : k[key];
+  return [...rows].sort((a, b) => {
+    const x = val(a), y = val(b);
+    if (x == null && y == null) return a.keyword.localeCompare(b.keyword);
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return (typeof x === "string" ? mul * x.localeCompare(y) : mul * (x - y)) || a.keyword.localeCompare(b.keyword);
+  });
+}
+
+function posSpark(hist, depth, w = 84, h = 26) {
+  const pts = hist.map((x, i) => [i, x.p]).filter((q) => q[1] != null);
+  if (hist.length < 2 || pts.length < 1) return '<span class="muted">—</span>';
+  const p = 3, n = hist.length, lo = 1, hi = Math.max(10, ...pts.map((q) => q[1]));
+  const X = (i) => p + (i * (w - 2 * p)) / (n - 1), Y = (v) => p + ((v - lo) / (hi - lo || 1)) * (h - 2 * p);
+  const d = pts.map((q, i) => (i ? "L" : "M") + X(q[0]).toFixed(1) + " " + Y(q[1]).toFixed(1)).join("");
+  const last = pts.at(-1);
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><path class="l" d="${d}"/><circle class="e" cx="${X(last[0]).toFixed(1)}" cy="${Y(last[1]).toFixed(1)}" r="2.2"/></svg>`;
+}
+
+function renderRkTable() {
+  const p = rk.p, rows = rkSorted(rkFiltered());
+  rk.visible = rows;
+  renderRkSelection();
+  if (!p.keywords.length) { $("#rkBody").innerHTML = '<div class="empty"><b>No keywords yet</b>Click <b>Add keywords</b> to start tracking.</div>'; return; }
+  if (!rows.length) { $("#rkBody").innerHTML = '<div class="empty"><b>No keywords match</b>Try another filter.</div>'; return; }
+  const comps = p.competitors || [];
+  const cols = [
+    { key: "keyword", label: "Keyword", cls: "kw", first: "asc" },
+    { key: "position", label: "Position", cls: "r", first: "asc" },
+    { key: "change", label: "Change", cls: "c", first: "desc" },
+    { key: "best", label: "Best", cls: "r", first: "asc" },
+    { key: "volume", label: "Volume", cls: "r", first: "desc" },
+    { key: "history", label: "History", cls: "c", nosort: true, tip: "Position over the last checks (higher line = better)" },
+    ...comps.map((d) => ({ key: "comp:" + d, label: d.length > 16 ? d.slice(0, 15) + "…" : d, cls: "r", nosort: true, tip: d })),
+    { key: "url", label: "Ranking page", nosort: true },
+  ];
+  const page = rows.slice(0, rk.shown), allSel = page.every((k) => rk.sel.has(k.id));
+  $("#rkBody").innerHTML = `<div class="table-wrap"><table><thead><tr><th class="cb"><input type="checkbox" id="rkAll" ${allSel ? "checked" : ""} aria-label="Select all"></th>${cols.map((c) => {
+    const on = rk.sort.key === c.key;
+    return `<th class="${c.cls || ""} ${c.nosort ? "" : "sortable"} ${on ? "sorted" : ""}" ${c.nosort ? "" : `data-rsort="${c.key}" data-first="${c.first}"`} ${c.tip ? `title="${esc(c.tip)}"` : ""}>${esc(c.label)}${c.nosort ? "" : `<span class="arr">${on && rk.sort.dir === "asc" ? "↑" : "↓"}</span>`}</th>`;
+  }).join("")}</tr></thead><tbody>${page.map((k) => `
+    <tr data-rk="${k.id}" class="${rk.sel.has(k.id) ? "sel" : ""}">
+      <td class="cb"><input type="checkbox" data-rsel="${k.id}" ${rk.sel.has(k.id) ? "checked" : ""} aria-label="Select ${esc(k.keyword)}"></td>
+      <td class="kw"><span class="kw-text">${esc(k.keyword)}</span></td>
+      <td class="r"><span class="pos ${bucketOf(k.position)}">${k.position ?? (k.checked_on ? `>${p.depth}` : "—")}</span></td>
+      <td class="c">${deltaChip(moveOf(k))}</td>
+      <td class="r num">${k.best ?? "—"}</td>
+      <td class="r num">${k.volume != null ? fmt.format(k.volume) : "—"}</td>
+      <td class="c">${posSpark(k.history, p.depth)}</td>
+      ${comps.map((d) => { const v = (k.comp || {})[d]; return `<td class="r num ${v != null && k.position != null && v < k.position ? "ahead" : ""}">${v ?? (k.checked_on ? "—" : "")}</td>`; }).join("")}
+      <td class="rk-url">${k.url ? `<a href="${esc(k.url)}" target="_blank" rel="noopener" title="${esc(k.url)}">${esc(pathOf(k.url))}</a>` : '<span class="muted">—</span>'}</td>
+    </tr>`).join("")}</tbody></table></div>
+    <div class="table-foot"><span>Showing <b>${fmt.format(page.length)}</b> of ${fmt.format(rows.length)}${comps.length ? ' · <span class="ahead-key">bold</span> = competitor ahead of you' : ""}</span>${rows.length > rk.shown ? `<div><button class="btn btn-sm" data-rmore>Show more</button></div>` : "<div></div>"}</div>`;
+}
+
+function renderRkSelection() {
+  const el = $("#selbar"), n = rk.sel.size;
+  el.hidden = !n || $("#view-rank").hidden;
+  if (n) el.innerHTML = `<span class="n">${fmt.format(n)} selected</span><button data-rk-act="copy">Copy</button><button data-rk-act="remove">Stop tracking</button><button data-rk-act="clear">Clear</button>`;
+}
+
+$("#rankRoot").addEventListener("click", (e) => {
+  const t = e.target;
+  if (!rk.p || !$("#rkBody")) return;
+  const bk = t.closest("[data-bk]"), mv = t.closest("[data-mv]");
+  if (bk) { rk.f.bucket = rk.f.bucket === bk.dataset.bk ? null : bk.dataset.bk; rk.shown = PAGE; renderRkFilters(); return renderRkTable(); }
+  if (mv) { rk.f.move = rk.f.move === mv.dataset.mv ? null : mv.dataset.mv; rk.shown = PAGE; renderRkFilters(); return renderRkTable(); }
+  if (t.closest("[data-reset]")) { rk.f = { q: "", bucket: null, move: null }; $("#rkQ").value = ""; renderRkFilters(); return renderRkTable(); }
+  const th = t.closest("[data-rsort]");
+  if (th) { const k = th.dataset.rsort; rk.sort = rk.sort.key === k ? { key: k, dir: rk.sort.dir === "asc" ? "desc" : "asc" } : { key: k, dir: th.dataset.first }; return renderRkTable(); }
+  if (t.closest("[data-rmore]")) { rk.shown += PAGE; return renderRkTable(); }
+  if (t.closest("a, input, button, .cb")) return;
+  const tr = t.closest("tr[data-rk]");
+  if (tr) openRankDrawer(+tr.dataset.rk);
+});
+$("#rankRoot").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.id === "rkAll") { for (const k of rk.visible.slice(0, rk.shown)) t.checked ? rk.sel.add(k.id) : rk.sel.delete(k.id); return renderRkTable(); }
+  if (t.dataset.rsel) { t.checked ? rk.sel.add(+t.dataset.rsel) : rk.sel.delete(+t.dataset.rsel); t.closest("tr").classList.toggle("sel", t.checked); renderRkSelection(); }
+});
+
+async function runCheck(pid) {
+  if (rk.checking) return;
+  rk.checking = true;
+  if (rk.p && rk.p.id === pid) { const b = $("#rkCheck"); if (b) { b.disabled = true; b.textContent = "Checking…"; } }
+  toast("Checking positions on Google…");
+  let total = 0, credits = 0, err = null;
+  try {
+    for (let i = 0; i < 20; i++) {
+      const r = await api(`/api/rank/projects/${encodeURIComponent(pid)}/check`, { method: "POST" });
+      total += r.checked; credits += r.credits; err = r.error || err;
+      if (!r.remaining || !r.checked) break;
+      toast(`Checked ${total} keywords… ${r.remaining} to go`);
+    }
+    toast(total ? `Checked ${total} keywords · ${credits} Serper searches` : "Everything was already checked today");
+  } catch (e) { toast(e.message); }
+  rk.checking = false;
+  rk.projects = null;
+  if (activeRoute() === `rank/${pid}`) rankProject(pid, true);
+}
+const activeRoute = () => decodeURIComponent(location.hash.replace(/^#\//, ""));
+
+function openRankDrawer(kid) {
+  const p = rk.p, k = p.keywords.find((x) => x.id === kid);
+  if (!k) return;
+  const stat = (a, b) => `<div class="dr-stat"><div class="k">${a}</div><div class="v">${b}</div></div>`;
+  const comps = new Set(p.competitors || []);
+  $("#drawer").innerHTML = `
+    <div class="dr-head"><div><div class="eyebrow">${esc(p.domain)} · ${k.checked_on ? "checked " + weekLabel(k.checked_on) : "not checked yet"}</div><h2>${esc(k.keyword)}</h2></div>
+      <button class="icon-btn" data-close aria-label="Close">${icon.close}</button></div>
+    <div class="dr-body">
+      <div class="dr-stats">
+        ${stat("Position", `<span class="pos ${bucketOf(k.position)}">${k.position ?? (k.checked_on ? ">" + p.depth : "—")}</span> ${deltaChip(moveOf(k))}`)}
+        ${stat("Best position", k.best ?? "—")}
+        ${stat("Monthly volume", k.volume != null ? fmt.format(k.volume) : "—")}
+        ${stat("Est. visits / mo", k.volume != null && k.position ? fmt.format(Math.round(k.volume * ({ 1: .317, 2: .247, 3: .187, 4: .136, 5: .095, 6: .062, 7: .042, 8: .031, 9: .03, 10: .025 }[k.position] || (k.position <= 20 ? .01 : .005)))) : "—")}
+      </div>
+      ${k.history.length > 1 ? `<section class="dr-sec"><h4>Position history <span>${k.history.length} checks</span></h4><div class="plot" id="rkDrPlot"></div></section>` : ""}
+      ${k.url ? `<section class="dr-sec"><h4>Your ranking page</h4><a class="rk-page" href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.url)} ${icon.ext}</a></section>` : ""}
+      ${k.serp && k.serp.length ? `<section class="dr-sec"><h4>Google top 10 <span>at last check</span></h4><ul class="serp-list">${k.serp.map((s) => `
+        <li class="${s.domain === p.domain ? "me" : comps.has(s.domain) ? "rival" : ""}"><span class="pos">${s.pos}</span><img src="${favicon(s.domain)}" alt="" onerror="this.style.visibility='hidden'">
+          <span class="d" title="${esc(s.title || "")}">${esc(s.domain)}</span>${s.domain === p.domain ? '<span class="tag">You</span>' : comps.has(s.domain) ? '<span class="tag">Competitor</span>' : ""}
+          <a class="mini" href="${esc(s.url)}" target="_blank" rel="noopener" title="Open">${icon.ext}</a></li>`).join("")}</ul></section>` : ""}
+      <div class="dr-actions">
+        <a class="btn" href="https://www.google.com/search?q=${encodeURIComponent(k.keyword)}&gl=${p.country}&hl=${p.lang}" target="_blank" rel="noopener">${icon.ext} Google results</a>
+        <button class="btn" data-rk-remove="${k.id}">Stop tracking</button>
+      </div>
+    </div>`;
+  $("#drawer").classList.add("open");
+  $("#drawer").setAttribute("aria-hidden", "false");
+  $("#drawerScrim").classList.add("open");
+  if (k.history.length > 1) requestAnimationFrame(() => drawPosHistory($("#rkDrPlot"), k.history, p.depth));
+}
+
+/* Position over time: y inverted (1 at the top). Weeks not ranking sit on the "not ranking" floor. */
+function drawPosHistory(el, hist, depth) {
+  const W = Math.max(260, el.clientWidth), H = 160, m = { l: 34, r: 12, t: 14, b: 22 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b, n = hist.length;
+  const worst = Math.max(10, ...hist.map((x) => x.p ?? 0)), floor = Math.min(depth + 1, Math.ceil(worst / 10) * 10 + 1);
+  const ticks = [1, ...niceTicks(floor - 1, 3).slice(1).filter((t) => t < floor)];
+  const x = (i) => m.l + (n === 1 ? iw / 2 : (i * iw) / (n - 1));
+  const y = (v) => m.t + ((Math.min(v ?? floor, floor) - 1) / (floor - 1)) * ih;
+  const d = hist.map((h, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(h.p).toFixed(1)).join("");
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Position history">
+    <g class="grid">${ticks.map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}"/>`).join("")}</g>
+    <line class="base" x1="${m.l}" x2="${W - m.r}" y1="${y(floor)}" y2="${y(floor)}"/>
+    ${ticks.map((t) => `<text class="tick" x="${m.l - 7}" y="${y(t) + 4}" text-anchor="end">${t}</text>`).join("")}
+    <text class="tick" x="${m.l - 7}" y="${y(floor) + 4}" text-anchor="end">—</text>
+    <path class="line" d="${d}"/>
+    ${hist.map((h, i) => `<circle class="pt" cx="${x(i)}" cy="${y(h.p)}" r="3.5"/>`).join("")}
+    ${hist.map((h, i) => (i % Math.ceil(n / 5) === 0 || i === n - 1) ? `<text class="tick" x="${x(i)}" y="${H - 4}" text-anchor="${i === 0 ? "start" : i === n - 1 ? "end" : "middle"}">${weekLabel(h.d)}</text>` : "").join("")}
+    <rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}"/></svg>`;
+  const svg = el.querySelector("svg"), hit = el.querySelector(".hit");
+  hit.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect(), px = ((e.clientX - r.left) / r.width) * W;
+    const i = n === 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round(((px - m.l) / iw) * (n - 1))));
+    showTip(tipRows(weekLabel(hist[i].d), [["Position", hist[i].p ?? `not in top ${depth}`]]), e.clientX, e.clientY);
+  });
+  hit.addEventListener("mouseleave", hideTip);
+}
+
+$("#drawer").addEventListener("click", async (e) => {
+  const rm = e.target.closest("[data-rk-remove]");
+  if (!rm || !rk.p) return;
+  await api(`/api/rank/projects/${encodeURIComponent(rk.p.id)}/keywords/delete`, { method: "POST", body: JSON.stringify({ ids: [+rm.dataset.rkRemove] }) });
+  closeDrawer(); toast("Stopped tracking"); rankProject(rk.p.id, true);
+});
+$("#selbar").addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-rk-act]")?.dataset.rkAct;
+  if (!a || !rk.p) return;
+  const ks = rk.p.keywords.filter((k) => rk.sel.has(k.id));
+  if (a === "copy") copy(ks.map((k) => k.keyword).join("\n"), `Copied ${ks.length} keywords`);
+  if (a === "clear") { rk.sel.clear(); renderRkTable(); }
+  if (a === "remove") {
+    if (!confirm(`Stop tracking ${ks.length} keywords? Their position history is deleted.`)) return;
+    await api(`/api/rank/projects/${encodeURIComponent(rk.p.id)}/keywords/delete`, { method: "POST", body: JSON.stringify({ ids: ks.map((k) => k.id) }) });
+    rk.sel.clear(); toast(`Stopped tracking ${ks.length} keywords`); rankProject(rk.p.id, true);
+  }
+});
+
+/* ---------------------------------------------------------------- modals: add keywords / track from research */
+function openModal(html) { $("#modal").innerHTML = html; $("#modalScrim").hidden = false; setTimeout(() => $("#modal").querySelector("textarea, input, button")?.focus(), 30); }
+function closeModal() { $("#modalScrim").hidden = true; $("#modal").innerHTML = ""; }
+$("#modalScrim").addEventListener("click", (e) => { if (e.target.id === "modalScrim" || e.target.closest("[data-mclose]")) closeModal(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#modalScrim").hidden) closeModal(); });
+
+function addKeywordsModal(p, prefill = []) {
+  openModal(`<h3>Add keywords to ${esc(p.domain)}</h3><p class="m-sub">One per line. Keywords already tracked are skipped.</p>
+    <textarea class="input" id="mKw" rows="10" placeholder="keyword one&#10;keyword two">${esc(prefill.join("\n"))}</textarea>
+    <div class="m-foot"><button class="btn" data-mclose>Cancel</button><button class="btn btn-ink" id="mGo">Add & check</button></div>`);
+  $("#mGo").onclick = async () => {
+    const keywords = $("#mKw").value.split("\n");
+    $("#mGo").disabled = true;
+    try {
+      const r = await api(`/api/rank/projects/${encodeURIComponent(p.id)}/keywords`, { method: "POST", body: JSON.stringify({ keywords }) });
+      closeModal(); toast(`Added ${r.added} keywords${r.skipped ? ` · ${r.skipped} already tracked` : ""}`);
+      if (r.added) runCheck(p.id); else rankProject(p.id, true);
+    } catch (e) { toast(e.message); $("#mGo").disabled = false; }
+  };
+}
+
+async function trackFromResearch(keywords, meta) {
+  if (state.config.storage !== "postgres") return toast("Rank tracking needs the database");
+  const ps = rk.projects || await loadProjects();
+  openModal(`<h3>Track ${keywords.length} keyword${keywords.length > 1 ? "s" : ""}</h3><p class="m-sub">Add them to a project, or start a new one.</p>
+    <div class="m-list">${ps.map((p) => `<button class="m-item" data-pid="${esc(p.id)}"><img src="${favicon(p.domain)}" alt="" onerror="this.style.visibility='hidden'"><span><b>${esc(p.name)}</b><em>${esc(p.domain)} · ${p.keywords} keywords</em></span></button>`).join("")}
+      <button class="m-item new" data-pid="">${icon.plus}<span><b>New project</b><em>Set your domain and competitors</em></span></button></div>
+    <div class="m-foot"><button class="btn" data-mclose>Cancel</button></div>`);
+  $("#modal").onclick = async (e) => {
+    const it = e.target.closest("[data-pid]");
+    if (!it) return;
+    if (!it.dataset.pid) {
+      closeModal();
+      state.rankPrefill = { keywords, country: meta.country, lang: meta.lang };
+      location.hash = "#/rank/new";
+      return;
+    }
+    const r = await api(`/api/rank/projects/${encodeURIComponent(it.dataset.pid)}/keywords`, { method: "POST", body: JSON.stringify({ keywords }) });
+    closeModal();
+    toast(`Added ${r.added} keywords${r.skipped ? ` · ${r.skipped} already tracked` : ""}`);
+    location.hash = "#/rank/" + encodeURIComponent(it.dataset.pid);
+    if (r.added) setTimeout(() => runCheck(it.dataset.pid), 600);
+  };
+}
 
 /* ================================================================ boot */
 (async function init() {

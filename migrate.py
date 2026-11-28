@@ -36,7 +36,7 @@ def main():
     with psycopg.connect(direct_url(url), autocommit=True, connect_timeout=20) as c:
         c.execute((HERE / "schema.sql").read_text(encoding="utf-8"))
         print("schema applied:", [r[0] for r in c.execute(
-            "select table_name from information_schema.tables where table_name like 'kl_%' order by 1").fetchall()])
+            "select table_name from information_schema.tables where table_name like 'kl\\_%' or table_name like 'rt\\_%' order by 1").fetchall()])
         if a.import_local:
             n = 0
             for p in sorted((HERE / "output").glob("*.json")):

@@ -24,6 +24,7 @@ import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
 
 import kw
+import rank
 from store import get_store, setting
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
@@ -45,6 +46,8 @@ def store():
 def gate():
     if not APP_PASSWORD or request.path in ("/login", "/favicon.ico") or request.path.startswith("/static/"):
         return None
+    if request.path.startswith("/api/cron/"):
+        return None  # scheduled jobs authenticate with CRON_SECRET instead (see cron_rank)
     if session.get("auth") == AUTH_TOKEN:
         return None
     if request.path.startswith("/api/"):
@@ -219,6 +222,149 @@ def run_xlsx(rid):
 def delete_run(rid):
     store().delete_run(rid)
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------- rank tracker
+
+class RankUnavailable(Exception):
+    pass
+
+
+def rank_db():
+    """Connection factory for the rank tracker (Postgres only)."""
+    st = store()
+    if not hasattr(st, "_conn"):
+        raise RankUnavailable()
+    return st._conn
+
+
+@app.errorhandler(RankUnavailable)
+def _rank_unavailable(_e):
+    return jsonify({"error": "The rank tracker needs the database. Set DATABASE_URL."}), 400
+
+
+def _keyword_list(raw):
+    items = raw if isinstance(raw, list) else str(raw or "").splitlines()
+    seen, out = set(), []
+    for k in items:
+        k = " ".join(str(k).strip().lower().split())
+        if k and k not in seen and len(k) <= 120:
+            seen.add(k)
+            out.append(k)
+    return out[:2000]
+
+
+def _volumes(keywords, country, lang):
+    """Free Google Ads volumes for newly tracked keywords (best effort)."""
+    env = kw.load_env()
+    if not keywords or not kw.google_ads.configured(env):
+        return {}
+    try:
+        _, loc, _ = kw.resolve_country(country)
+        return {r["keyword"]: r["volume"] for r in kw.google_ads.GoogleAds(env, print).metrics(keywords, loc, lang)}
+    except Exception as e:
+        print("volume lookup failed:", e)
+        return {}
+
+
+@app.get("/api/rank/projects")
+def rank_projects():
+    with rank_db()() as c:
+        return jsonify(rank.list_projects(c))
+
+
+@app.post("/api/rank/projects")
+def rank_create():
+    b = request.get_json(force=True) or {}
+    domain = rank.clean_domain(b.get("domain"))
+    if not domain or "." not in domain:
+        return jsonify({"error": "Enter your website's domain, e.g. example.com"}), 400
+    comps = [d for d in (rank.clean_domain(x) for x in (b.get("competitors") or [])) if d and d != domain][:5]
+    country = (b.get("country") or "in").lower()
+    lang = b.get("lang") or "en"
+    try:
+        kw.resolve_country(country)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    depth = int(b.get("depth") or 30)
+    depth = depth if depth in (10, 20, 30, 50, 100) else 30
+    keywords = _keyword_list(b.get("keywords"))
+    with rank_db()() as c:
+        pid = rank.create_project(c, (b.get("name") or "").strip()[:80], domain, comps, country, lang,
+                                  (b.get("location") or "").strip()[:120], depth)
+        added = rank.add_keywords(c, pid, keywords, _volumes(keywords, country, lang))
+    return jsonify({"id": pid, "added": added})
+
+
+@app.get("/api/rank/projects/<pid>")
+def rank_project(pid):
+    with rank_db()() as c:
+        p = rank.get_project(c, pid)
+    if not p:
+        abort(404)
+    return jsonify(p)
+
+
+@app.patch("/api/rank/projects/<pid>")
+def rank_update(pid):
+    b = request.get_json(force=True) or {}
+    f = {}
+    if "name" in b:
+        f["name"] = str(b["name"]).strip()[:80]
+    if "competitors" in b:
+        f["competitors"] = [d for d in (rank.clean_domain(x) for x in b["competitors"]) if d][:5]
+    if "location" in b:
+        f["location"] = (b["location"] or "").strip()[:120] or None
+    if "depth" in b and int(b["depth"]) in (10, 20, 30, 50, 100):
+        f["depth"] = int(b["depth"])
+    with rank_db()() as c:
+        rank.update_project(c, pid, **f)
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/rank/projects/<pid>")
+def rank_delete(pid):
+    with rank_db()() as c:
+        rank.delete_project(c, pid)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/rank/projects/<pid>/keywords")
+def rank_add_keywords(pid):
+    keywords = _keyword_list((request.get_json(force=True) or {}).get("keywords"))
+    with rank_db()() as c:
+        p = c.execute("select country, lang from rt_projects where id = %s", (pid,)).fetchone()
+        if not p:
+            abort(404)
+        added = rank.add_keywords(c, pid, keywords, _volumes(keywords, p[0], p[1]))
+    return jsonify({"added": added, "skipped": len(keywords) - added})
+
+
+@app.post("/api/rank/projects/<pid>/keywords/delete")
+def rank_delete_keywords(pid):
+    ids = [int(i) for i in (request.get_json(force=True) or {}).get("ids", [])][:2000]
+    with rank_db()() as c:
+        rank.delete_keywords(c, pid, ids)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/rank/projects/<pid>/check")
+def rank_check(pid):
+    key = kw.load_env().get("SERPER_API_KEY")
+    if not key:
+        return jsonify({"error": "SERPER_API_KEY is not set."}), 400
+    return jsonify(rank.run_checks(rank_db(), key, pid=pid, mode="today", budget_s=200))
+
+
+@app.get("/api/cron/rank")
+def cron_rank():
+    secret = setting("CRON_SECRET")
+    if not secret or not hmac.compare_digest(request.headers.get("Authorization", ""), f"Bearer {secret}"):
+        return jsonify({"error": "unauthorized"}), 401
+    key = kw.load_env().get("SERPER_API_KEY")
+    if not key:
+        return jsonify({"error": "SERPER_API_KEY is not set."}), 400
+    return jsonify(rank.run_checks(rank_db(), key, mode="weekly", budget_s=250))
 
 
 if __name__ == "__main__":

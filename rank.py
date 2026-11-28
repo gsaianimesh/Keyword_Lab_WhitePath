@@ -1,0 +1,295 @@
+"""
+Rank tracker: weekly Google positions for a domain (and competitors) on a list of keywords.
+
+Positions come from Serper (Google results). Google returns 10 results per request, so each page of
+10 costs one Serper credit. A check walks pages 1..depth/10 and stops as soon as the project's domain
+and every competitor have been found, so a keyword you rank for on page 1 costs a single credit.
+
+Storage: Postgres tables rt_projects / rt_keywords / rt_checks (schema.sql).
+"""
+
+import datetime as dt
+import re
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+
+import requests
+
+import kd as kdlib
+
+# Organic click-through rate by position (industry averages); used for visibility and traffic estimates.
+CTR = {1: .317, 2: .247, 3: .187, 4: .136, 5: .095, 6: .062, 7: .042, 8: .031, 9: .030, 10: .025}
+BUCKETS = [("top3", 1, 3), ("top10", 4, 10), ("top30", 11, 30), ("top100", 31, 100)]
+DUE_AFTER_DAYS = 7  # weekly: the daily cron re-checks a keyword once its last check is 7+ days old
+
+
+def ctr(pos):
+    if pos is None:
+        return 0.0
+    return CTR.get(pos) or (0.01 if pos <= 20 else 0.005 if pos <= 30 else 0.002)
+
+
+def clean_domain(s):
+    s = (s or "").strip().lower()
+    s = re.sub(r"^[a-z]+://", "", s).split("/")[0].split("?")[0]
+    return kdlib.reg_domain(s) if s else ""
+
+
+def clean_url(u):
+    """Drop Google's tracking params (srsltid etc.) for display."""
+    try:
+        p = urlsplit(u)
+        q = [(k, v) for k, v in parse_qsl(p.query) if not k.startswith(("srsltid", "utm_"))]
+        return urlunsplit((p.scheme, p.netloc, p.path, urlencode(q), ""))
+    except Exception:
+        return u
+
+
+# ---------------------------------------------------------------- one keyword
+
+def check_keyword(keyword, domain, competitors, gl, hl, location, depth, key):
+    targets = [domain] + [c for c in competitors if c and c != domain]
+    found = {t: None for t in targets}
+    urls = {}
+    top, credits = [], 0
+    for page in range(1, max(1, depth // 10) + 1):
+        body = {"q": keyword, "gl": gl, "hl": hl, "num": 10, "page": page}
+        if location:
+            body["location"] = location
+        r = requests.post("https://google.serper.dev/search", timeout=30,
+                          headers={"X-API-KEY": key, "Content-Type": "application/json"}, json=body)
+        r.raise_for_status()
+        d = r.json()
+        credits += int(d.get("credits") or 1)
+        org = d.get("organic") or []
+        for i, o in enumerate(org):
+            pos = (page - 1) * 10 + i + 1
+            link = o.get("link") or ""
+            dom = kdlib.reg_domain(link)
+            if page == 1:
+                top.append({"pos": pos, "domain": dom, "url": clean_url(link), "title": o.get("title", "")[:120]})
+            if dom in found and found[dom] is None:
+                found[dom], urls[dom] = pos, clean_url(link)
+        if all(v is not None for v in found.values()) or len(org) < 7:
+            break
+    return {"position": found[domain], "url": urls.get(domain),
+            "competitors": {c: found[c] for c in targets[1:]}, "serp": top, "credits": credits}
+
+
+# ---------------------------------------------------------------- database
+
+def _id(name):
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:30] or "project"
+    return f"{slug}-{uuid.uuid4().hex[:6]}"
+
+
+def create_project(c, name, domain, competitors, country, lang, location, depth):
+    pid = _id(name or domain)
+    c.execute("""insert into rt_projects (id, name, domain, competitors, country, lang, location, depth)
+                 values (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)""",
+              (pid, name or domain, domain, _json(competitors), country, lang, location or None, depth))
+    return pid
+
+
+def update_project(c, pid, **f):
+    allowed = {"name", "competitors", "location", "depth"}
+    sets, vals = [], []
+    for k, v in f.items():
+        if k in allowed:
+            sets.append(f"{k} = %s::jsonb" if k == "competitors" else f"{k} = %s")
+            vals.append(_json(v) if k == "competitors" else v)
+    if sets:
+        c.execute(f"update rt_projects set {', '.join(sets)} where id = %s", (*vals, pid))
+
+
+def add_keywords(c, pid, keywords, volumes=None):
+    volumes = volumes or {}
+    n = 0
+    for k in keywords:
+        cur = c.execute("""insert into rt_keywords (project_id, keyword, volume) values (%s, %s, %s)
+                           on conflict (project_id, keyword) do nothing""", (pid, k, volumes.get(k)))
+        n += cur.rowcount
+    return n
+
+
+def _json(v):
+    import json
+    return json.dumps(v)
+
+
+_PROJECT_COLS = "id, name, domain, competitors, country, lang, location, depth, created, last_checked, last_error"
+
+
+def _project(row):
+    keys = [k.strip() for k in _PROJECT_COLS.split(",")]
+    p = dict(zip(keys, row))
+    for k in ("created", "last_checked"):
+        p[k] = p[k].isoformat() if p[k] else None
+    return p
+
+
+def list_projects(c):
+    projects = [_project(r) for r in c.execute(f"select {_PROJECT_COLS} from rt_projects order by created desc").fetchall()]
+    rows = c.execute("""select k.project_id, k.id, k.volume, c.checked_on, c.position
+                        from rt_keywords k left join rt_checks c on c.keyword_id = k.id
+                        and c.checked_on > current_date - 120""").fetchall()
+    by_p = {}
+    for pid, kid, vol, day, pos in rows:
+        by_p.setdefault(pid, []).append((kid, vol, day, pos))
+    for p in projects:
+        recs = by_p.get(p["id"], [])
+        kws = {kid: vol for kid, vol, _, _ in recs}
+        hist = [(kid, day, pos) for kid, _, day, pos in recs if day]
+        tl = timeline(kws, hist, p["depth"])
+        p["keywords"] = len(kws)
+        p["timeline"] = tl
+        p["summary"] = tl[-1] if tl else None
+        p["previous"] = tl[-2] if len(tl) > 1 else None
+    return projects
+
+
+def week_of(day):
+    return day - dt.timedelta(days=day.weekday())
+
+
+def timeline(kws, hist, depth):
+    """Per ISO week: latest position per keyword -> aggregate stats. kws: {id: volume}; hist: [(id, date, pos)]."""
+    weeks = {}
+    for kid, day, pos in hist:
+        w = weeks.setdefault(week_of(day), {})
+        if kid not in w or w[kid][0] < day:
+            w[kid] = (day, pos)
+    out = []
+    total = len(kws) or 1
+    for w in sorted(weeks):
+        latest = {kid: pos for kid, (_, pos) in weeks[w].items()}
+        out.append(aggregate(latest, kws, depth) | {"week": w.isoformat(), "checked": len(latest)})
+    return out
+
+
+def aggregate(latest, kws, depth):
+    """latest: {keyword_id: position|None}; kws: {keyword_id: volume}."""
+    ranked = [p for p in latest.values() if p is not None]
+    weights = {k: (kws.get(k) or 10) for k in latest}
+    best_share = sum(weights[k] * ctr(1) for k in latest) or 1
+    vis = sum(weights[k] * ctr(p) for k, p in latest.items()) / best_share
+    traffic = sum((kws.get(k) or 0) * ctr(p) for k, p in latest.items())
+    dist = {name: sum(1 for p in ranked if lo <= p <= hi) for name, lo, hi in BUCKETS}
+    dist["none"] = len(latest) - len(ranked)
+    return {"avg": round(sum(ranked) / len(ranked), 1) if ranked else None, "ranked": len(ranked),
+            "total": len(latest), "visibility": round(vis * 100, 1), "traffic": round(traffic),
+            "top3": dist["top3"], "top10": dist["top3"] + dist["top10"], "dist": dist}
+
+
+def get_project(c, pid):
+    r = c.execute(f"select {_PROJECT_COLS} from rt_projects where id = %s", (pid,)).fetchone()
+    if not r:
+        return None
+    p = _project(r)
+    kw_rows = c.execute("select id, keyword, volume, created from rt_keywords where project_id = %s order by keyword",
+                        (pid,)).fetchall()
+    checks = c.execute("""select c.keyword_id, c.checked_on, c.position, c.url, c.competitors, c.serp
+                          from rt_checks c join rt_keywords k on k.id = c.keyword_id
+                          where k.project_id = %s and c.checked_on > current_date - 400
+                          order by c.checked_on""", (pid,)).fetchall()
+    by_k = {}
+    for kid, day, pos, url, comp, serp in checks:
+        by_k.setdefault(kid, []).append({"d": day.isoformat(), "p": pos, "url": url, "comp": comp or {}, "serp": serp})
+    keywords = []
+    for kid, kw, vol, created in kw_rows:
+        h = by_k.get(kid, [])
+        last = h[-1] if h else None
+        prev = h[-2] if len(h) > 1 else None
+        ranked = [x["p"] for x in h if x["p"] is not None]
+        keywords.append({
+            "id": kid, "keyword": kw, "volume": vol, "added": created.isoformat(),
+            "position": last["p"] if last else None, "checked_on": last["d"] if last else None,
+            "prev": prev["p"] if prev else None, "has_prev": prev is not None,
+            "best": min(ranked) if ranked else None, "url": last["url"] if last else None,
+            "comp": last["comp"] if last else {}, "serp": last["serp"] if last else [],
+            "history": [{"d": x["d"], "p": x["p"]} for x in h][-26:],
+        })
+    kws = {k["id"]: k["volume"] for k in keywords}
+    hist = [(kid, dt.date.fromisoformat(x["d"]), x["p"]) for kid, hs in by_k.items() for x in hs]
+    p["timeline"] = timeline(kws, hist, p["depth"])
+    p["keywords"] = keywords
+    # share of voice on the latest check: you vs competitors
+    sov = []
+    for d in [p["domain"]] + list(p["competitors"] or []):
+        latest = {k["id"]: (k["position"] if d == p["domain"] else (k["comp"] or {}).get(d))
+                  for k in keywords if k["checked_on"]}
+        if latest:
+            sov.append({"domain": d, "you": d == p["domain"], **aggregate(latest, kws, p["depth"])})
+    p["sov"] = sov
+    return p
+
+
+def delete_project(c, pid):
+    c.execute("delete from rt_projects where id = %s", (pid,))
+
+
+def delete_keywords(c, pid, ids):
+    c.execute("delete from rt_keywords where project_id = %s and id = any(%s)", (pid, list(ids)))
+
+
+# ---------------------------------------------------------------- running checks
+
+def due_keywords(c, pid=None, mode="weekly", limit=400):
+    """weekly: not checked in the last 6.5 days. today: not checked today (manual 'Check now')."""
+    if mode == "today":
+        cond = "not exists (select 1 from rt_checks c where c.keyword_id = k.id and c.checked_on = current_date)"
+    else:
+        cond = f"""coalesce((select max(c.checked_on) from rt_checks c where c.keyword_id = k.id), date '1970-01-01')
+                   <= current_date - {int(DUE_AFTER_DAYS)}"""
+    q = f"""select k.id, k.keyword, p.id, p.domain, p.competitors, p.country, p.lang, p.location, p.depth
+            from rt_keywords k join rt_projects p on p.id = k.project_id
+            where {cond} {"and p.id = %s" if pid else ""} order by p.id, k.id limit {int(limit)}"""
+    return c.execute(q, (pid,) if pid else ()).fetchall()
+
+
+def run_checks(conn_factory, key, pid=None, mode="weekly", budget_s=240, workers=8, log=print):
+    """Check due keywords until the time budget runs out. Returns counts; call again if 'remaining' > 0."""
+    t0 = time.time()
+    with conn_factory() as c:
+        todo = due_keywords(c, pid, mode)
+    checked = credits = errors = 0
+    err_msg = None
+    projects_touched = set()
+
+    def work(row):
+        kid, kw, p_id, domain, comps, cc, lang, loc, depth = row
+        try:
+            return row, check_keyword(kw, domain, comps or [], cc, lang, loc, depth, key), None
+        except Exception as e:
+            return row, None, str(e)
+
+    i = 0
+    while i < len(todo) and time.time() - t0 < budget_s:
+        batch = todo[i:i + workers * 4]
+        i += len(batch)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            results = list(ex.map(work, batch))
+        with conn_factory() as c:
+            for row, res, err in results:
+                kid, p_id = row[0], row[2]
+                projects_touched.add(p_id)
+                if err:
+                    errors += 1
+                    err_msg = err
+                    continue
+                checked += 1
+                credits += res["credits"]
+                c.execute("""insert into rt_checks (keyword_id, checked_on, position, url, competitors, serp)
+                             values (%s, current_date, %s, %s, %s::jsonb, %s::jsonb)
+                             on conflict (keyword_id, checked_on) do update set position = excluded.position,
+                             url = excluded.url, competitors = excluded.competitors, serp = excluded.serp""",
+                          (kid, res["position"], res["url"], _json(res["competitors"]), _json(res["serp"])))
+            for p_id in projects_touched:
+                c.execute("update rt_projects set last_checked = now(), last_error = %s where id = %s",
+                          (err_msg[:300] if err_msg else None, p_id))
+    remaining = len(todo) - i
+    log(f"rank check: {checked} checked, {errors} errors, {credits} credits, {remaining} remaining")
+    return {"checked": checked, "errors": errors, "credits": credits, "remaining": max(0, remaining),
+            "error": err_msg}
