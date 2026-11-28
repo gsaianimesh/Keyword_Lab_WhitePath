@@ -7,5 +7,5 @@
       "includeFiles": "{static/**,*.py,schema.sql}"
     }
   },
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index?__p=/$1" }]
 }

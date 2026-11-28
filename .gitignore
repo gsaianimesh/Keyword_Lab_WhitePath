@@ -5,3 +5,5 @@ output/
 !.env.example
 __pycache__/
 .vercel/
+.vercel
+.env*
