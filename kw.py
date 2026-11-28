@@ -846,7 +846,7 @@ def _finalize(state, be, log):
         "lang": lang, "limit": ctx["limit"], "depth": ctx["depth"], "min_volume": min_volume,
         "backend": be.kind, "backend_label": " + ".join(used) if used else "Free (Google Autocomplete)",
         "paid": be.paid, "has_metrics": paid_or_free_metrics,
-        "created": dt.datetime.now().isoformat(timespec="seconds"),
+        "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),  # with UTC offset (Vercel runs in UTC)
         "spent_usd": round(state["spent"] + be.spent, 4), "warnings": state["warnings"] + be.warnings,
         "keywords": len(out), "with_volume": len(with_vol),
         "total_volume": sum(r["volume"] for r in with_vol),

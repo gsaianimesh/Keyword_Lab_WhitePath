@@ -2,10 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["cle1"],
   "functions": {
-    "api/index.py": {
-      "maxDuration": 300,
-      "includeFiles": "{static/**,*.py,schema.sql}"
-    }
-  },
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index?__p=/$1" }]
+    "app.py": { "maxDuration": 300 }
+  }
 }
