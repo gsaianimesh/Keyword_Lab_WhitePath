@@ -74,7 +74,8 @@ Volume is as good as the paid tools. KD is a usable easy/medium/hard guide but n
 Weekly Google positions for your domain (and up to 5 competitors) on a keyword list, like Ahrefs Rank Tracker.
 
 - **Projects**: domain, competitors, country (optional city), depth (top 10/30/50/100). Add keywords by pasting, or select keywords in a research result and click **Track rankings**.
-- **Checks**: Serper (Google results). Google returns 10 results per request, so each page costs one Serper credit; a check stops as soon as your domain and all competitors are found. Keywords you rank for on page 1 cost 1 credit; not ranking in the top 30 costs 3.
+- **Checks**: Serper (Google results). Google returns 10 results per request (1 Serper credit each). Google also rotates result versions between requests (measured: the same query returned #8, #4, #8, #4 back to back, even with a city pinned), so page 1 is sampled 3 times and the **median** is stored, plus the 3 readings (`variants`). Deeper pages are fetched once, only for domains not settled on page 1. Cost: 3 credits for page-1 keywords, up to 5 for top-30 depth.
+- **Vs Ahrefs** (20 keywords, Nov 2026): for the sites both list in the top ~8, positions agreed within 1 place 72% and within 2 places 92%. Exact positions for one domain often differ because both tools sample a churning results page at different times (Ahrefs snapshots were 1–19 days old).
 - **Schedule**: a Vercel cron calls `/api/cron/rank` daily (authenticated with `CRON_SECRET`); any keyword last checked 7+ days ago is re-checked, so each keyword refreshes weekly. **Check now** runs immediately.
 - **Dashboard**: visibility (CTR-weighted share of clicks), average position, top 3/top 10, movement since last check, weekly charts, you vs competitors, per-keyword history and the top 10 at the last check.
 - Tables: `rt_projects`, `rt_keywords`, `rt_checks` (`schema.sql`). Needs `DATABASE_URL` and `SERPER_API_KEY`.

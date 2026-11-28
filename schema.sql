@@ -56,3 +56,6 @@ create table if not exists rt_checks (
   primary key (keyword_id, checked_on)
 );
 create index if not exists rt_checks_recent on rt_checks (checked_on);
+
+-- v2: page-1 positions seen in each of the 3 samples (Google rotates result variants); position = median.
+alter table rt_checks add column if not exists variants jsonb;

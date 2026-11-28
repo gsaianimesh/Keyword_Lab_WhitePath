@@ -49,33 +49,64 @@ def clean_url(u):
 
 # ---------------------------------------------------------------- one keyword
 
-def check_keyword(keyword, domain, competitors, gl, hl, location, depth, key):
+SAMPLES = 3  # page-1 samples per check (Google rotates result variants between requests; we take the median)
+
+
+def _page(keyword, gl, hl, location, page, key):
+    body = {"q": keyword, "gl": gl, "hl": hl, "num": 10, "page": page}
+    if location:
+        body["location"] = location
+    r = requests.post("https://google.serper.dev/search", timeout=30,
+                      headers={"X-API-KEY": key, "Content-Type": "application/json"}, json=body)
+    r.raise_for_status()
+    d = r.json()
+    rows = []
+    for i, o in enumerate(d.get("organic") or []):
+        link = o.get("link") or ""
+        rows.append({"pos": (page - 1) * 10 + i + 1, "domain": kdlib.reg_domain(link), "url": clean_url(link),
+                     "title": o.get("title", "")[:120]})
+    return rows, int(d.get("credits") or 1)
+
+
+def _first(rows, dom):
+    return next((r for r in rows if r["domain"] == dom), None)
+
+
+def check_keyword(keyword, domain, competitors, gl, hl, location, depth, key, samples=SAMPLES):
+    """Google serves different result variants from request to request (benchmarked: the same query
+    alternated #8/#4/#8/#4). So page 1 is sampled `samples` times and each domain gets the median
+    position, counted only if it shows up in most samples. Deeper pages are fetched once, only for
+    domains not settled on page 1. Credits: `samples` for page 1, +1 per deeper page needed."""
     targets = [domain] + [c for c in competitors if c and c != domain]
-    found = {t: None for t in targets}
-    urls = {}
-    top, credits = [], 0
-    for page in range(1, max(1, depth // 10) + 1):
-        body = {"q": keyword, "gl": gl, "hl": hl, "num": 10, "page": page}
-        if location:
-            body["location"] = location
-        r = requests.post("https://google.serper.dev/search", timeout=30,
-                          headers={"X-API-KEY": key, "Content-Type": "application/json"}, json=body)
-        r.raise_for_status()
-        d = r.json()
-        credits += int(d.get("credits") or 1)
-        org = d.get("organic") or []
-        for i, o in enumerate(org):
-            pos = (page - 1) * 10 + i + 1
-            link = o.get("link") or ""
-            dom = kdlib.reg_domain(link)
-            if page == 1:
-                top.append({"pos": pos, "domain": dom, "url": clean_url(link), "title": o.get("title", "")[:120]})
-            if dom in found and found[dom] is None:
-                found[dom], urls[dom] = pos, clean_url(link)
-        if all(v is not None for v in found.values()) or len(org) < 7:
+    with ThreadPoolExecutor(max_workers=samples) as ex:
+        page1 = list(ex.map(lambda _: _page(keyword, gl, hl, location, 1, key), range(samples)))
+    credits = sum(c for _, c in page1)
+    found, urls, variants = {}, {}, {}
+    for t in targets:
+        hits = [_first(rows, t) for rows, _ in page1]
+        variants[t] = [h["pos"] if h else None for h in hits]
+        got = sorted([h for h in hits if h], key=lambda h: h["pos"])
+        if len(got) * 2 > samples:  # on page 1 in most samples -> median
+            mid = got[(len(got) - 1) // 2]
+            found[t], urls[t] = mid["pos"], mid["url"]
+    # the variant whose own-domain position equals the median is the representative top 10
+    rep = next((rows for rows, _ in page1 if (_first(rows, domain) or {}).get("pos") == found.get(domain)), page1[0][0])
+    pending = [t for t in targets if t not in found]
+    page = 2
+    while pending and page <= max(1, depth // 10):
+        rows, c = _page(keyword, gl, hl, location, page, key)
+        credits += c
+        for t in list(pending):
+            h = _first(rows, t)
+            if h:
+                found[t], urls[t] = h["pos"], h["url"]
+                pending.remove(t)
+        if len(rows) < 7:
             break
-    return {"position": found[domain], "url": urls.get(domain),
-            "competitors": {c: found[c] for c in targets[1:]}, "serp": top, "credits": credits}
+        page += 1
+    return {"position": found.get(domain), "url": urls.get(domain),
+            "competitors": {c: found.get(c) for c in targets[1:]}, "serp": rep,
+            "variants": variants.get(domain), "credits": credits}
 
 
 # ---------------------------------------------------------------- database
@@ -190,13 +221,14 @@ def get_project(c, pid):
     p = _project(r)
     kw_rows = c.execute("select id, keyword, volume, created from rt_keywords where project_id = %s order by keyword",
                         (pid,)).fetchall()
-    checks = c.execute("""select c.keyword_id, c.checked_on, c.position, c.url, c.competitors, c.serp
+    checks = c.execute("""select c.keyword_id, c.checked_on, c.position, c.url, c.competitors, c.serp, c.variants
                           from rt_checks c join rt_keywords k on k.id = c.keyword_id
                           where k.project_id = %s and c.checked_on > current_date - 400
                           order by c.checked_on""", (pid,)).fetchall()
     by_k = {}
-    for kid, day, pos, url, comp, serp in checks:
-        by_k.setdefault(kid, []).append({"d": day.isoformat(), "p": pos, "url": url, "comp": comp or {}, "serp": serp})
+    for kid, day, pos, url, comp, serp, var in checks:
+        by_k.setdefault(kid, []).append({"d": day.isoformat(), "p": pos, "url": url, "comp": comp or {}, "serp": serp,
+                                         "var": var})
     keywords = []
     for kid, kw, vol, created in kw_rows:
         h = by_k.get(kid, [])
@@ -209,6 +241,7 @@ def get_project(c, pid):
             "prev": prev["p"] if prev else None, "has_prev": prev is not None,
             "best": min(ranked) if ranked else None, "url": last["url"] if last else None,
             "comp": last["comp"] if last else {}, "serp": last["serp"] if last else [],
+            "variants": last["var"] if last else None,
             "history": [{"d": x["d"], "p": x["p"]} for x in h][-26:],
         })
     kws = {k["id"]: k["volume"] for k in keywords}
@@ -281,11 +314,13 @@ def run_checks(conn_factory, key, pid=None, mode="weekly", budget_s=240, workers
                     continue
                 checked += 1
                 credits += res["credits"]
-                c.execute("""insert into rt_checks (keyword_id, checked_on, position, url, competitors, serp)
-                             values (%s, current_date, %s, %s, %s::jsonb, %s::jsonb)
+                c.execute("""insert into rt_checks (keyword_id, checked_on, position, url, competitors, serp, variants)
+                             values (%s, current_date, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb)
                              on conflict (keyword_id, checked_on) do update set position = excluded.position,
-                             url = excluded.url, competitors = excluded.competitors, serp = excluded.serp""",
-                          (kid, res["position"], res["url"], _json(res["competitors"]), _json(res["serp"])))
+                             url = excluded.url, competitors = excluded.competitors, serp = excluded.serp,
+                             variants = excluded.variants""",
+                          (kid, res["position"], res["url"], _json(res["competitors"]), _json(res["serp"]),
+                           _json(res.get("variants"))))
             for p_id in projects_touched:
                 c.execute("update rt_projects set last_checked = now(), last_error = %s where id = %s",
                           (err_msg[:300] if err_msg else None, p_id))

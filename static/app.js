@@ -1053,10 +1053,10 @@ function rankNewForm(pre) {
     const n = form.keywords.value.split("\n").map((s) => s.trim()).filter(Boolean).length;
     const comps = form.competitors.value.split(/[,\s]+/).filter(Boolean).length;
     $("#rkKwCount").textContent = n ? `· ${n}` : "";
-    const max = n * (depth / 10);
+    const min = n * 3, max = n * (3 + depth / 10 - 1); // page 1 sampled 3x (median), deeper pages once
     $("#rkCost").innerHTML = !n
       ? `<span class="dot"></span><span>Add keywords to see how many Serper searches each weekly check uses</span>`
-      : `<span class="dot on"></span><span>Each weekly check uses <b>${fmt.format(n)}–${fmt.format(max)}</b> Serper searches (fewer when you rank on page 1) · at most <b>${fmt.format(Math.round(max * 4.3))}</b> a month</span>`;
+      : `<span class="dot on"></span><span>Each weekly check uses <b>${fmt.format(min)}–${fmt.format(max)}</b> Serper searches (page 1 is checked 3× for accuracy) · at most <b>${fmt.format(Math.round(max * 4.3))}</b> a month</span>`;
   };
   $("#rkDepth").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
@@ -1366,6 +1366,7 @@ function openRankDrawer(kid) {
         ${stat("Monthly volume", k.volume != null ? fmt.format(k.volume) : "—")}
         ${stat("Est. visits / mo", k.volume != null && k.position ? fmt.format(Math.round(k.volume * ({ 1: .317, 2: .247, 3: .187, 4: .136, 5: .095, 6: .062, 7: .042, 8: .031, 9: .03, 10: .025 }[k.position] || (k.position <= 20 ? .01 : .005)))) : "—")}
       </div>
+      ${k.variants && k.variants.length > 1 ? `<div class="rk-var">${icon.info}<span>Google showed <b>${k.variants.map((v) => v ?? "not on page 1").join(" · ")}</b> across ${k.variants.length} checks of page 1 (it rotates result versions). We use the middle value.</span></div>` : ""}
       ${k.history.length > 1 ? `<section class="dr-sec"><h4>Position history <span>${k.history.length} checks</span></h4><div class="plot" id="rkDrPlot"></div></section>` : ""}
       ${k.url ? `<section class="dr-sec"><h4>Your ranking page</h4><a class="rk-page" href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.url)} ${icon.ext}</a></section>` : ""}
       ${k.serp && k.serp.length ? `<section class="dr-sec"><h4>Google top 10 <span>at last check</span></h4><ul class="serp-list">${k.serp.map((s) => `
