@@ -49,6 +49,29 @@ def store():
     return st
 
 
+# ---------------------------------------------------------------- activity log (who did what)
+
+def actor():
+    """The signed-in person, as recorded on activity and on what they create."""
+    u = session.get("user")
+    if u and u.get("email"):
+        return {"email": u["email"], "name": u.get("name") or u["email"].split("@")[0]}
+    return {"email": None, "name": "Team password" if AUTH_ON else "Local"}
+
+
+def log_activity(action, label=None, kind=None, target=None, detail=None, who=None):
+    """Record an action. Never lets a logging failure break the action itself."""
+    try:
+        store().log_activity({**(who or actor()), "action": action, "label": (label or "")[:300] or None,
+                              "target_kind": kind, "target_id": target, "detail": detail or {}})
+    except Exception as e:
+        print("activity log failed:", action, e)
+
+
+def _run_label(meta):
+    return ", ".join((meta or {}).get("seeds") or []) or None
+
+
 # ---------------------------------------------------------------- sign-in gate
 # Google sign-in (company accounts only) when GOOGLE_OAUTH_CLIENT_ID/SECRET are set; the shared password
 # (APP_PASSWORD) keeps working until then, or alongside it if ALLOW_PASSWORD_LOGIN=1.
@@ -141,6 +164,7 @@ def google_callback():
     session.permanent = True
     session["auth"] = GOOGLE_TOKEN
     session["user"] = {"email": email, "name": info.get("name") or email.split("@")[0], "picture": info.get("picture")}
+    log_activity("auth.signin")
     return redirect("/")
 
 
@@ -247,7 +271,7 @@ def start_research():
     except (ValueError, RuntimeError) as e:
         return jsonify({"error": str(e)}), 400
     job = {"id": uuid.uuid4().hex[:12], "seeds": state["params"]["seeds"], "status": "running", "log": [],
-           "steps": state["steps"], "next": 0, "run_id": None, "error": None, "started": time.time(), "state": state}
+           "steps": state["steps"], "next": 0, "run_id": None, "error": None, "started": time.time(), "state": state, "by": actor()}
     store().save_job(job)
     return jsonify({"job": job["id"], **public(job)})
 
@@ -277,16 +301,23 @@ def job_step(jid):
         kw.run_step(state, log)
         job["next"] = state["next"]
         if state["result"] is not None:
+            m = state["result"]["meta"]
+            m["by"] = job.get("by") or actor()
             st.save_run(state["result"])
-            job["run_id"] = state["result"]["meta"]["id"]
+            job["run_id"] = m["id"]
             job["status"] = "done"
             job["finished"] = time.time()
             job.pop("state")
+            log_activity("search.run", _run_label(m), "run", m["id"], who=m["by"], detail={
+                "keywords": m.get("keywords"), "country": m.get("country"), "spent_usd": m.get("spent_usd"),
+                "secs": round(job["finished"] - job["started"])})
     except Exception as e:
         job["error"] = str(e) or e.__class__.__name__
         job["status"] = "error"
         log("Error: " + job["error"])
         traceback.print_exc()
+        log_activity("search.fail", ", ".join(job.get("seeds") or []), "job", job["id"], who=job.get("by"),
+                     detail={"error": job["error"][:300]})
     st.save_job(job)
     return jsonify(public(job))
 
@@ -314,13 +345,18 @@ def run_xlsx(rid):
     buf = io.BytesIO()
     kw.export_xlsx(r, buf)
     buf.seek(0)
+    log_activity("search.export", _run_label(r["meta"]), "run", rid, detail={"keywords": len(r["rows"])})
     return send_file(buf, as_attachment=True, download_name=f"{rid}.xlsx",
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.delete("/api/runs/<rid>")
 def delete_run(rid):
-    store().delete_run(rid)
+    st = store()
+    m = st.run_meta(rid)
+    st.delete_run(rid)
+    if m:
+        log_activity("search.delete", _run_label(m), "run", rid, detail={"keywords": m.get("keywords")})
     return jsonify({"ok": True})
 
 
@@ -367,6 +403,11 @@ def _volumes(keywords, country, lang):
         return {}
 
 
+def _project_brief(c, pid):
+    r = c.execute("select name, domain, competitors, location, depth, device from rt_projects where id = %s", (pid,)).fetchone()
+    return dict(zip(("name", "domain", "competitors", "location", "depth", "device"), r)) if r else None
+
+
 @app.get("/api/rank/projects")
 def rank_projects():
     with rank_db()() as c:
@@ -394,6 +435,9 @@ def rank_create():
         pid = rank.create_project(c, (b.get("name") or "").strip()[:80], domain, comps, country, lang,
                                   (b.get("location") or "").strip()[:120], depth, device)
         added = rank.add_keywords(c, pid, keywords, _volumes(keywords, country, lang))
+        c.execute("update rt_projects set created_by = %s::jsonb where id = %s", (json.dumps(actor()), pid))
+    log_activity("rank.create", (b.get("name") or "").strip()[:80] or domain, "project", pid,
+                 detail={"domain": domain, "keywords": added, "country": country, "competitors": comps})
     return jsonify({"id": pid, "added": added})
 
 
@@ -421,14 +465,25 @@ def rank_update(pid):
     if b.get("device") in ("desktop", "mobile"):
         f["device"] = b["device"]
     with rank_db()() as c:
+        old = _project_brief(c, pid)
+        if not old:
+            abort(404)
         rank.update_project(c, pid, **f)
+    changes = {k: [old.get(k), v] for k, v in f.items() if old.get(k) != v}
+    if changes:
+        log_activity("rank.update", old["name"] or old["domain"], "project", pid, detail={"changes": changes})
     return jsonify({"ok": True})
 
 
 @app.delete("/api/rank/projects/<pid>")
 def rank_delete(pid):
     with rank_db()() as c:
+        old = _project_brief(c, pid)
+        n = c.execute("select count(*) from rt_keywords where project_id = %s", (pid,)).fetchone()[0]
         rank.delete_project(c, pid)
+    if old:
+        log_activity("rank.delete", old["name"] or old["domain"], "project", pid,
+                     detail={"domain": old["domain"], "keywords": n})
     return jsonify({"ok": True})
 
 
@@ -436,10 +491,12 @@ def rank_delete(pid):
 def rank_add_keywords(pid):
     keywords = _keyword_list((request.get_json(force=True) or {}).get("keywords"))
     with rank_db()() as c:
-        p = c.execute("select country, lang from rt_projects where id = %s", (pid,)).fetchone()
+        p = c.execute("select country, lang, coalesce(nullif(name, ''), domain) from rt_projects where id = %s", (pid,)).fetchone()
         if not p:
             abort(404)
         added = rank.add_keywords(c, pid, keywords, _volumes(keywords, p[0], p[1]))
+    if added:
+        log_activity("rank.kw_add", p[2], "project", pid, detail={"added": added, "keywords": keywords[:25]})
     return jsonify({"added": added, "skipped": len(keywords) - added})
 
 
@@ -447,7 +504,13 @@ def rank_add_keywords(pid):
 def rank_delete_keywords(pid):
     ids = [int(i) for i in (request.get_json(force=True) or {}).get("ids", [])][:2000]
     with rank_db()() as c:
+        old = _project_brief(c, pid)
+        names = [r[0] for r in c.execute("select keyword from rt_keywords where project_id = %s and id = any(%s) order by keyword",
+                                         (pid, ids)).fetchall()]
         rank.delete_keywords(c, pid, ids)
+    if old and names:
+        log_activity("rank.kw_remove", old["name"] or old["domain"], "project", pid,
+                     detail={"removed": len(names), "keywords": names[:25]})
     return jsonify({"ok": True})
 
 
@@ -456,7 +519,13 @@ def rank_check(pid):
     key = kw.load_env().get("SERPER_API_KEY")
     if not key:
         return jsonify({"error": "SERPER_API_KEY is not set."}), 400
-    return jsonify(rank.run_checks(rank_db(), key, pid=pid, mode="today", budget_s=200))
+    res = rank.run_checks(rank_db(), key, pid=pid, mode="today", budget_s=200)
+    if res.get("checked") or res.get("errors"):
+        with rank_db()() as c:
+            old = _project_brief(c, pid) or {}
+        log_activity("rank.check", old.get("name") or old.get("domain") or pid, "project", pid,
+                     detail={k: res.get(k) for k in ("checked", "credits", "remaining")} | {"errors": len(res.get("errors") or [])})
+    return jsonify(res)
 
 
 @app.post("/api/rank/projects/<pid>/site")
@@ -475,6 +544,8 @@ def rank_site(pid):
         return jsonify({"error": f"Couldn't fetch authority data: {e}"}), 502
     with rank_db()() as c:
         rank.save_site_metrics(c, pid, m)
+        old = _project_brief(c, pid) or {}
+    log_activity("rank.site", old.get("name") or row[0], "project", pid, detail={"dr": m.get("dr"), "ref_domains": m.get("ref_domains")})
     return jsonify(m)
 
 
@@ -492,9 +563,31 @@ def run_score_kd(rid):
     except (RuntimeError, serper.SerperError) as e:
         return jsonify({"error": str(e)}), 400
     st.save_run(r)
+    if used or any(x.get("kd") is not None for x in rows):
+        log_activity("search.kd", _run_label(r["meta"]), "run", rid,
+                     detail={"keywords": len(keywords), "searches": used, "sample": keywords[:10]})
     errs = [l.strip(" !") for l in logs if l.strip().startswith("!")]
     return jsonify({"searches": used, "rows": rows, "meta": {k: r["meta"][k] for k in ("avg_kd", "median_kd")},
                     "error": errs[-1] if errs and not any(x.get("kd") is not None for x in rows) else None})
+
+
+@app.get("/api/activity")
+def activity():
+    """Team activity, newest first. Filters: email, kind (auth|search|rank), target=<kind>:<id>, before=<id>."""
+    a = request.args
+    try:
+        limit = max(1, min(int(a.get("limit") or 60), 200))
+        before = int(a["before"]) if a.get("before") else None
+    except ValueError:
+        return jsonify({"error": "bad paging"}), 400
+    kind = a.get("kind") if a.get("kind") in ("auth", "search", "rank") else None
+    target = tuple(a["target"].split(":", 1)) if ":" in (a.get("target") or "") else None
+    st = store()
+    items = st.list_activity(limit=limit + 1, before=before, email=a.get("email") or None, kind=kind, target=target)
+    out = {"items": items[:limit], "more": len(items) > limit}
+    if a.get("people"):
+        out["people"] = st.activity_people()
+    return jsonify(out)
 
 
 @app.get("/api/cron/rank")
@@ -522,6 +615,9 @@ def cron_rank():
                 res["site_refreshed"] += 1
             except Exception as e:
                 print("site metrics failed:", domain, e)
+    if res.get("checked") or res.get("site_refreshed"):
+        log_activity("rank.cron", "Weekly check", who={"email": None, "name": "Scheduled check"},
+                     detail={k: res.get(k) for k in ("checked", "credits", "site_refreshed")} | {"errors": len(res.get("errors") or [])})
     return jsonify(res)
 
 

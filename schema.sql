@@ -80,3 +80,20 @@ create table if not exists kl_serp (
   urls    jsonb not null,
   fetched timestamptz not null default now()
 );
+
+-- v4: who did what. One row per action (sign-in, search, export, rank tracker change), newest first.
+create table if not exists kl_activity (
+  id          bigserial primary key,
+  at          timestamptz not null default now(),
+  email       text,
+  name        text,
+  action      text not null,
+  target_kind text,
+  target_id   text,
+  label       text,
+  detail      jsonb
+);
+create index if not exists kl_activity_at on kl_activity (at desc);
+create index if not exists kl_activity_target on kl_activity (target_kind, target_id, at desc);
+create index if not exists kl_activity_email on kl_activity (email, at desc);
+alter table rt_projects add column if not exists created_by jsonb;

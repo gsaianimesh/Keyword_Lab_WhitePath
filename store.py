@@ -7,6 +7,7 @@ Where searches (runs) and in-progress jobs are kept.
 
 import atexit
 import base64
+import datetime
 import json
 import os
 import re
@@ -81,6 +82,63 @@ class FileStore:
         p = self.jobs / f"{jid}.json"
         return json.loads(p.read_text(encoding="utf-8")) if JOB_ID.match(jid) and p.exists() else None
 
+    def run_meta(self, rid):
+        r = self.get_run(rid)
+        return r["meta"] if r else None
+
+    # activity: one JSON line per action
+    def _activity_file(self):
+        return self.jobs.parent / "activity.jsonl"
+
+    def log_activity(self, e):
+        p = self._activity_file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with _act_lock, p.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({**e, "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}) + "\n")
+
+    def list_activity(self, limit=100, before=None, email=None, kind=None, target=None):
+        p = self._activity_file()
+        lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+        out = []
+        for i in range(len(lines), 0, -1):
+            if before and i >= before:
+                continue
+            try:
+                e = {"id": i, **json.loads(lines[i - 1])}
+            except ValueError:
+                continue
+            if _act_match(e, email, kind, target):
+                out.append(e)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def activity_people(self):
+        return _people(self.list_activity(limit=5000))
+
+
+_act_lock = threading.Lock()
+ACTIVITY_COLS = ("id", "at", "email", "name", "action", "target_kind", "target_id", "label", "detail")
+
+
+def _act_match(e, email, kind, target):
+    if email and (e.get("email") or e.get("name") or "") != email:
+        return False
+    if kind and not (e.get("action") or "").startswith(kind + "."):
+        return False
+    if target and (e.get("target_kind"), e.get("target_id")) != tuple(target):
+        return False
+    return True
+
+
+def _people(entries):
+    seen = {}
+    for e in entries:
+        k = e.get("email") or e.get("name") or ""
+        p = seen.setdefault(k, {"email": e.get("email"), "name": e.get("name"), "count": 0, "last": e.get("at")})
+        p["count"] += 1
+    return sorted(seen.values(), key=lambda p: p["last"] or "", reverse=True)
+
 
 class PgStore:
     kind = "postgres"
@@ -135,6 +193,49 @@ class PgStore:
     def delete_run(self, rid):
         with self._conn() as c:
             c.execute("delete from kl_runs where id = %s", (rid,))
+
+    def run_meta(self, rid):
+        if not RUN_ID.match(rid):
+            return None
+        with self._conn() as c:
+            r = c.execute("select meta from kl_runs where id = %s", (rid,)).fetchone()
+        return r[0] if r else None
+
+    # activity log (kl_activity)
+    def log_activity(self, e):
+        from psycopg.types.json import Jsonb
+        with self._conn() as c:
+            c.execute("""insert into kl_activity (email, name, action, target_kind, target_id, label, detail)
+                         values (%s, %s, %s, %s, %s, %s, %s)""",
+                      (e.get("email"), e.get("name"), e["action"], e.get("target_kind"), e.get("target_id"),
+                       e.get("label"), Jsonb(e.get("detail") or {})))
+
+    def list_activity(self, limit=100, before=None, email=None, kind=None, target=None):
+        where, vals = [], []
+        if before:
+            where.append("id < %s"); vals.append(int(before))
+        if email:
+            where.append("coalesce(email, name) = %s"); vals.append(email)
+        if kind:
+            where.append("action like %s"); vals.append(kind.replace("%", "") + ".%")
+        if target:
+            where.append("target_kind = %s and target_id = %s"); vals += list(target)
+        sql = (f"select {', '.join(ACTIVITY_COLS)} from kl_activity" + (" where " + " and ".join(where) if where else "")
+               + " order by id desc limit %s")
+        with self._conn() as c:
+            rows = c.execute(sql, vals + [int(limit)]).fetchall()
+        out = []
+        for r in rows:
+            e = dict(zip(ACTIVITY_COLS, r))
+            e["at"] = e["at"].isoformat()
+            out.append(e)
+        return out
+
+    def activity_people(self):
+        with self._conn() as c:
+            rows = c.execute("""select (array_agg(email order by id desc))[1], (array_agg(name order by id desc))[1], count(*), max(at)
+                                from kl_activity group by coalesce(email, name) order by max(at) desc""").fetchall()
+        return [{"email": r[0], "name": r[1], "count": r[2], "last": r[3].isoformat()} for r in rows]
 
     # In-progress pipeline state is 1-3 MB of repetitive JSON: stored zlib-compressed (~10x smaller transfer).
     def save_job(self, job):

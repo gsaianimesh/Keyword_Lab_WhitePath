@@ -88,6 +88,10 @@ Weekly Google positions for your domain (and up to 5 competitors) on a keyword l
 - Not reproducible for free: Ahrefs' whole-site organic traffic and keyword count (would need Google Search Console), AI Overview / ChatGPT mentions (Serper doesn't return them), and the site-audit health score.
 - Tables: `rt_projects`, `rt_keywords`, `rt_checks`, `rt_site_metrics`, plus `kl_serp` (shared SERP cache) (`schema.sql`). Needs `DATABASE_URL` and `SERPER_API_KEY`; `APIFY_TOKEN` for DR.
 
+## Team activity
+
+**Team activity** in the sidebar lists who did what, newest first: sign-ins, searches run (and failed), Excel downloads, difficulty scoring, deleted searches, and every rank tracker change (project created, settings changed with old → new values, keywords added or removed, checks run with searches used, authority refreshed, deleted). Filter by person or by type. Each rank project shows its own recent changes at the bottom, and searches and projects show who created them. With Google sign-in the person is the signed-in account; with the shared password it is "Team password"; locally "Local"; the weekly cron is "Scheduled check". Stored in `kl_activity` (`python migrate.py`), or `.cache/activity.jsonl` without a database. Viewing pages is not recorded.
+
 ## Deploy (Vercel + Neon)
 
 - **History** lives in Neon Postgres when `DATABASE_URL` is set (pooled URL); otherwise in `output/`. Apply the schema with `python migrate.py` (uses the direct URL); `--import-local` copies `output/*.json` searches in.

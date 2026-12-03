@@ -131,6 +131,8 @@ const icon = {
   out: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M8 4H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M12 6.5L15.5 10 12 13.5M15.5 10H8" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   dl: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M10 3.5v9m0 0L6.5 9M10 12.5L13.5 9M4 16h12" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   edit: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M4 16h3l8.5-8.5-3-3L4 13v3z" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>',
+  clock: '<svg viewBox="0 0 20 20" width="14" height="14"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M10 6v4.2l2.8 1.8" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  user: '<svg viewBox="0 0 20 20" width="14" height="14"><circle cx="10" cy="7" r="3.2" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M4 16.5c.8-3 3.2-4.5 6-4.5s5.2 1.5 6 4.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>',
   refresh: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M15.5 8A6 6 0 0 0 4.6 6.5M4.5 12a6 6 0 0 0 10.9 1.5M15.5 3.5V8H11M4.5 16.5V12H9" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   up: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M5 12.5l5-5 5 5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   down: '<svg viewBox="0 0 20 20" width="14" height="14"><path d="M5 7.5l5 5 5-5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -407,8 +409,9 @@ function openRow(tr) { if (tr.dataset.kw) openDrawer(tr.dataset.kw); else if (tr
 
 /* ================================================================ routing */
 function show(view) {
-  for (const v of ["home", "job", "run", "rank"]) $("#view-" + v).hidden = v !== view;
-  for (const a of $$(".side-nav a")) a.classList.toggle("on", (a.dataset.nav === "rank") === (view === "rank"));
+  for (const v of ["home", "job", "run", "rank", "activity"]) $("#view-" + v).hidden = v !== view;
+  const nav = view === "rank" || view === "activity" ? view : "research";
+  for (const a of $$(".side-nav a")) a.classList.toggle("on", a.dataset.nav === nav);
   sidebar(false);
   closeDrawer();
   hideTip();
@@ -420,6 +423,7 @@ function route() {
   if (kind === "run" && id) showRun(decodeURIComponent(id), tab);
   else if (kind === "job" && id) showJob(id);
   else if (kind === "rank") showRank(id);
+  else if (kind === "activity") showActivity(id);
   else showHome();
   renderHistory();
 }
@@ -460,7 +464,7 @@ function renderHistory() {
   el.innerHTML = ["Today", "Yesterday", "Earlier"].filter((g) => groups[g]).map((g) => `<div class="h-group">${g}</div>` +
     groups[g].map((r) => `<a class="h-item ${r.id === act ? "active" : ""}" href="#/run/${encodeURIComponent(r.id)}">
       <div class="h-title">${esc(r.seeds[0])}${r.seeds.length > 1 ? ` <span class="muted">+${r.seeds.length - 1}</span>` : ""}</div>
-      <div class="h-sub"><span class="cc">${esc(r.country)}</span><span>${fmt.format(r.keywords)} keywords</span>${r.with_volume ? "" : "<span>· ideas only</span>"}</div>
+      <div class="h-sub"><span class="cc">${esc(r.country)}</span><span>${fmt.format(r.keywords)} keywords</span>${r.with_volume ? "" : "<span>· ideas only</span>"}${r.by ? `<span>· ${esc(firstName(r.by.name))}</span>` : ""}</div>
     </a>`).join("")).join("");
 }
 
@@ -536,7 +540,7 @@ function renderRecent() {
       <a class="card r-card" href="#/run/${encodeURIComponent(r.id)}">
         <div class="r-top"><span class="t">${esc(r.seeds.join(", "))}</span><span class="cc">${esc(r.country)}</span></div>
         <div class="r-spark">${r.season ? spark(r.season, 300, 36).replace('width="300" height="36"', 'preserveAspectRatio="none"') : '<span class="r-none">Ideas only · run again for volumes</span>'}</div>
-        <div class="r-stats"><span><b>${fmt.format(r.keywords)}</b> keywords</span>${r.total_volume ? `<span><b>${fmtC.format(r.total_volume)}</b> volume</span>` : ""}<span>${ago(r.created)}</span></div>
+        <div class="r-stats"><span><b>${fmt.format(r.keywords)}</b> keywords</span>${r.total_volume ? `<span><b>${fmtC.format(r.total_volume)}</b> volume</span>` : ""}<span>${ago(r.created)}${r.by ? ` · ${esc(firstName(r.by.name))}` : ""}</span></div>
       </a>`).join("")}</div>`;
 }
 
@@ -795,7 +799,7 @@ function renderRun() {
   const tags = [`<span class="tag"><span class="cc">${esc(meta.country)}</span>${esc(meta.country_name)}</span>`, `<span class="tag">${esc(lang)}</span>`];
   for (const s of (meta.backend_label || "").split(" + ")) if (s) tags.push(`<span class="tag src">${esc(s)}</span>`);
   if (meta.paid && meta.spent_usd > 0) tags.push(`<span class="tag">$${meta.spent_usd.toFixed(2)}</span>`);
-  tags.push(`<span>${esc(date)}</span>`);
+  tags.push(`<span>${esc(date)}${meta.by ? ` · by <a class="by-link" href="#/activity/${encodeURIComponent(meta.by.email || meta.by.name)}">${esc(meta.by.name)}</a>` : ""}</span>`);
   $("#runMeta").innerHTML = tags.join("");
   $("#runTitle").textContent = meta.seeds[0];
   $("#runSeeds").innerHTML = meta.seeds.slice(1).map((s) => `<span>+ ${esc(s)}</span>`).join("");
@@ -1289,7 +1293,7 @@ function rankHome() {
         <div><span>Top 10</span><b>${s ? num(s.top10) : "—"}</b>${s && pv ? kpiDelta(s.top10, pv.top10) : ""}</div>
       </div>
       <div class="r-spark">${vis.length > 1 ? spark(vis, 300, 36).replace('width="300" height="36"', 'preserveAspectRatio="none"') : ""}</div>
-      <div class="r-stats"><span><b>${fmt.format(p.keywords)}</b> keywords${p.unchecked ? ` · ${p.unchecked} not checked` : ""}</span>${p.site?.length ? `<span>DR <b>${p.site.at(-1).dr ?? "—"}</b></span>` : ""}<span>${p.last_checked ? "checked " + ago(p.last_checked) : "not checked yet"}</span></div>
+      <div class="r-stats"><span><b>${fmt.format(p.keywords)}</b> keywords${p.unchecked ? ` · ${p.unchecked} not checked` : ""}</span>${p.site?.length ? `<span>DR <b>${p.site.at(-1).dr ?? "—"}</b></span>` : ""}<span>${p.last_checked ? "checked " + ago(p.last_checked) : "not checked yet"}${p.created_by ? ` · ${esc(firstName(p.created_by.name))}` : ""}</span></div>
     </a>`;
   }).join("")}</div>`;
   animateIn($("#rkGrid"), "rkhome");
@@ -1415,7 +1419,7 @@ function renderProject() {
       <div class="run-title">
         <div class="crumbs"><a class="tag" href="#/rank">← Rank tracker</a><span class="tag"><span class="cc">${esc(p.country)}</span>${esc(p.location || country)}</span>
           <span class="tag">Top ${p.depth} · ${p.device === "mobile" ? "mobile" : "desktop"} · weekly</span>
-          <span>${p.last_checked ? "Last checked " + ago(p.last_checked) : "Not checked yet"}${p.last_credits ? ` · used ${fmt.format(p.last_credits)} searches` : ""}</span></div>
+          <span>${p.last_checked ? "Last checked " + ago(p.last_checked) : "Not checked yet"}${p.last_credits ? ` · used ${fmt.format(p.last_credits)} searches` : ""}${p.created_by ? ` · added by <a class="by-link" href="#/activity/${encodeURIComponent(p.created_by.email || p.created_by.name)}">${esc(p.created_by.name)}</a>` : ""}</span></div>
         <h1 class="rk-title"><img src="${favicon(p.domain)}" alt="" onerror="this.style.visibility='hidden'">${esc(p.domain)}</h1>
         ${p.name && p.name !== p.domain ? `<div class="seed-list"><span>${esc(p.name)}</span></div>` : ""}
       </div>
@@ -1457,7 +1461,10 @@ function renderProject() {
         <div class="search-sm"><svg viewBox="0 0 20 20" width="15" height="15"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M13.3 13.3L16.5 16.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><input id="rkQ" placeholder="Filter keywords" value="${esc(rk.f.q)}"></div></div>
       <div class="toolbar" id="rkFilters"></div>
       <div id="rkBody"></div>
-    </section>`;
+    </section>
+    <section class="card act-mini" id="rkAct"><div class="c-head"><div><h3>Recent changes</h3><p>Who did what in this project</p></div><a class="link-btn" href="#/activity">All team activity</a></div>
+      <div id="rkActList">${rk.act?.pid === p.id ? actFeed(rk.act.items, { compact: true }) : actSkeleton(3)}</div></section>`;
+  loadProjectActivity(p.id);
   $("#rkCheck").onclick = () => runCheck(p.id);
   $("#rkAdd").onclick = () => addKeywordsModal(p);
   $("#rkSet").onclick = () => settingsModal(p);
@@ -1854,6 +1861,157 @@ async function trackFromResearch(keywords, meta) {
   };
 }
 
+/* ================================================================ team activity (who did what) */
+const act = { items: [], more: false, people: null, f: { who: "", kind: "" }, loaded: false, seq: 0 };
+const ACT_KINDS = [["", "Everything"], ["search", "Searches"], ["rank", "Rank tracker"], ["auth", "Sign-ins"]];
+const plural = (n, w) => `${fmt.format(n)} ${w}${n === 1 ? "" : "s"}`;
+const firstName = (n) => String(n || "").split(/[\s@]/)[0];
+const hueOf = (s) => { let h = 7; for (const ch of String(s || "")) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
+const localDay = (d) => d.toDateString();
+const SYSTEM_ACTORS = new Set(["Scheduled check"]);
+
+function avatar(e, size = 30) {
+  const name = e.name || e.email || "?", me = state.config?.user;
+  if (!e.email && SYSTEM_ACTORS.has(name)) return `<span class="av sys" style="--s:${size}px">${icon.clock}</span>`;
+  const ini = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+  const pic = me && e.email && me.email === e.email && me.picture
+    ? `<img src="${esc(me.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
+  return `<span class="av" style="--s:${size}px;--h:${hueOf(e.email || name)}" title="${esc(e.email || name)}">${esc(ini)}${pic}</span>`;
+}
+
+function actTarget(e, here) {
+  if (here) return "this project";
+  const label = esc(e.label || e.target_id || "");
+  if (!label) return "";
+  const gone = e.action.endsWith(".delete") || e.action === "search.fail"
+    || (e.target_kind === "run" && state.runsLoaded && !state.runs.some((r) => r.id === e.target_id))
+    || (e.target_kind === "project" && rk.projects && !rk.projects.some((p) => p.id === e.target_id));
+  if (gone || !e.target_id) return `<b class="tgt">${label}</b>`;
+  const href = e.target_kind === "run" ? "#/run/" : e.target_kind === "project" ? "#/rank/" : null;
+  return href ? `<a class="tgt" href="${href}${encodeURIComponent(e.target_id)}">${label}</a>` : `<b class="tgt">${label}</b>`;
+}
+
+const ACT_FIELDS = { name: "Name", depth: "Depth", device: "Device", location: "Location", competitors: "Competitors" };
+function actChanges(ch) {
+  return Object.entries(ch || {}).map(([k, [a, b]]) => {
+    if (k === "competitors") {
+      const add = (b || []).filter((x) => !(a || []).includes(x)), rem = (a || []).filter((x) => !(b || []).includes(x));
+      return "Competitors: " + ([add.length && "added " + add.join(", "), rem.length && "removed " + rem.join(", ")].filter(Boolean).join("; ") || "reordered");
+    }
+    const v = (x) => x == null || x === "" ? "none" : k === "depth" ? `top ${x}` : x;
+    return `${ACT_FIELDS[k] || k}: ${v(a)} → ${v(b)}`;
+  }).join(" · ");
+}
+const kwList = (list = [], n = 0) => list.slice(0, 6).join(", ") + (n > 6 ? ` +${fmt.format(n - 6)} more` : "");
+const joinBits = (...b) => b.filter(Boolean).join(" · ");
+
+/* [sentence html, detail text] for one entry */
+function actLine(e, here = false) {
+  const d = e.detail || {}, t = actTarget(e, here), cc = d.country ? d.country.toUpperCase() : "";
+  switch (e.action) {
+    case "auth.signin": return ["signed in", ""];
+    case "search.run": return [`ran a search for ${t}`, joinBits(d.keywords != null && plural(d.keywords, "keyword"), cc, d.spent_usd > 0 && `$${d.spent_usd.toFixed(2)}`, d.secs && `took ${d.secs}s`)];
+    case "search.fail": return [`started a search for ${t} that failed`, d.error || ""];
+    case "search.export": return [`downloaded the Excel for ${t}`, d.keywords != null ? plural(d.keywords, "keyword") : ""];
+    case "search.delete": return [`deleted the search ${t}`, d.keywords != null ? plural(d.keywords, "keyword") : ""];
+    case "search.kd": return [`scored difficulty for ${plural(d.keywords || 0, "keyword")} in ${t}`, joinBits(d.searches != null && `${plural(d.searches, "Serper search")} used`, kwList(d.sample, d.keywords))];
+    case "rank.create": return [`created the rank project ${t}`, joinBits(d.domain, d.keywords != null && plural(d.keywords, "keyword"), cc, d.competitors?.length && "vs " + d.competitors.join(", "))];
+    case "rank.update": return [`changed the settings of ${t}`, actChanges(d.changes)];
+    case "rank.delete": return [`deleted the rank project ${t}`, joinBits(d.domain, d.keywords != null && plural(d.keywords, "keyword"))];
+    case "rank.kw_add": return [`added ${plural(d.added || 0, "keyword")} to ${t}`, kwList(d.keywords, d.added)];
+    case "rank.kw_remove": return [`removed ${plural(d.removed || 0, "keyword")} from ${t}`, kwList(d.keywords, d.removed)];
+    case "rank.check": return [`checked positions in ${t}`, joinBits(plural(d.checked || 0, "keyword"), d.credits != null && `${plural(d.credits, "Serper search")} used`, d.errors && plural(d.errors, "error"))];
+    case "rank.site": return [`refreshed Ahrefs authority for ${t}`, joinBits(d.dr != null && `DR ${d.dr}`, d.ref_domains != null && `${fmt.format(d.ref_domains)} referring domains`)];
+    case "rank.cron": return ["ran the weekly position check", joinBits(plural(d.checked || 0, "keyword"), d.credits != null && `${plural(d.credits, "Serper search")} used`, d.site_refreshed && `authority refreshed for ${plural(d.site_refreshed, "project")}`, d.errors && plural(d.errors, "error"))];
+    default: return [`${esc(e.action)} ${t}`, ""];
+  }
+}
+const ACT_TYPE = (a) => a.startsWith("search.") ? "search" : a.startsWith("rank.") ? "rank" : "auth";
+
+function actFeed(items, { compact = false } = {}) {
+  if (!items.length) return compact ? '<div class="act-none">Nothing recorded yet. Changes to this project will show up here.</div>'
+    : '<div class="empty"><b>No activity yet</b>Searches, exports and rank tracker changes show up here as people use Keyword Lab.</div>';
+  const today = localDay(new Date()), yest = localDay(new Date(Date.now() - 864e5));
+  let day = null, html = "";
+  for (const e of items) {
+    const d = new Date(e.at), k = localDay(d);
+    if (!compact && k !== day) {
+      day = k;
+      html += `<div class="act-day">${k === today ? "Today" : k === yest ? "Yesterday" : d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" })}</div>`;
+    }
+    const [line, detail] = actLine(e, compact && e.target_kind === "project");
+    const time = compact ? ago(e.at) : d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    html += `<div class="act-item t-${ACT_TYPE(e.action)}">${avatar(e, compact ? 26 : 32)}
+      <div class="act-body"><div class="act-t"><button class="who" data-who="${esc(e.email || e.name || "")}">${esc(e.name || e.email || "Someone")}</button> ${line}</div>${detail ? `<div class="act-d">${esc(detail)}</div>` : ""}</div>
+      <time datetime="${esc(e.at)}" title="${esc(d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }))}">${time}</time></div>`;
+  }
+  return html;
+}
+const actSkeleton = (n = 6) => Array.from({ length: n }, (_, i) => `<div class="act-item">${sk("32px", 32, "border-radius:50%;flex:none")}<div class="act-body">${sk(`${45 + ((i * 17) % 35)}%`, 13, "display:block")}${sk(`${25 + ((i * 11) % 25)}%`, 10, "display:block;margin-top:7px")}</div></div>`).join("");
+
+function showActivity(who) {
+  show("activity");
+  const w = who ? decodeURIComponent(who) : "";
+  if (w !== act.f.who) { act.f.who = w; act.items = []; act.loaded = false; }
+  if (!rk.projects && state.config.storage === "postgres") loadProjects().then(() => act.loaded && renderActivity());
+  renderActivity();
+  loadActivity();
+}
+async function loadActivity(more = false) {
+  const seq = ++act.seq, q = new URLSearchParams({ limit: 60 });
+  if (act.f.who) q.set("email", act.f.who);
+  if (act.f.kind) q.set("kind", act.f.kind);
+  if (more && act.items.length) q.set("before", act.items.at(-1).id); else q.set("people", 1);
+  try {
+    const r = await api("/api/activity?" + q);
+    if (seq !== act.seq) return;
+    if (r.people) act.people = r.people;
+    act.items = more ? act.items.concat(r.items) : r.items;
+    act.more = r.more;
+  } catch (e) { if (seq === act.seq) toast(e.message); }
+  act.loaded = true;
+  if (!$("#view-activity").hidden) renderActivity();
+}
+function renderActivity() {
+  const root = $("#actRoot"), ppl = act.people || [];
+  const person = ppl.find((u) => (u.email || u.name) === act.f.who);
+  const firsts = ppl.map((u) => firstName(u.name || u.email)), clash = (f) => firsts.filter((x) => x === f).length > 1;
+  const chips = [`<button class="pchip ${act.f.who ? "" : "on"}" data-who="">Everyone</button>`].concat(ppl.map((u, i) => {
+    const key = u.email || u.name;
+    return `<button class="pchip ${key === act.f.who ? "on" : ""}" data-who="${esc(key)}" title="${esc(u.email || u.name)} · last active ${ago(u.last)}">${avatar(u, 20)}<span>${esc(clash(firsts[i]) ? u.name || u.email : firsts[i])}</span><em>${fmt.format(u.count)}</em></button>`;
+  })).join("");
+  root.innerHTML = `
+    <header class="run-head"><div class="run-title"><div class="crumbs"><span class="tag">Team</span>${person ? `<span>${esc(person.email || "")}</span>` : ""}</div>
+      <h1>${person ? esc(person.name || person.email) : "Activity"}</h1>
+      <div class="seed-list"><span>${person ? `${plural(person.count, "action")} · last active ${ago(person.last)}` : "Who searched, exported, tracked or changed what, newest first."}</span></div></div></header>
+    <div class="act-filters">
+      <div class="act-people">${act.people ? chips : sk("320px", 30, "border-radius:99px")}</div>
+      <div class="segmented" id="actKind">${ACT_KINDS.map(([v, l]) => `<button type="button" data-v="${v}" class="${act.f.kind === v ? "on" : ""}">${l}</button>`).join("")}</div>
+    </div>
+    <section class="card act-card" id="actFeed">${act.loaded ? actFeed(act.items) : actSkeleton(7)}
+      ${act.more ? '<div class="act-more"><button class="btn btn-sm" id="actMore">Show older</button></div>' : ""}</section>`;
+  animateIn($("#actFeed"), "act:" + act.f.who + ":" + act.f.kind + ":" + act.loaded);
+}
+$("#actRoot").addEventListener("click", (e) => {
+  const w = e.target.closest("[data-who]");
+  if (w) { location.hash = "#/activity" + (w.dataset.who ? "/" + encodeURIComponent(w.dataset.who) : ""); return; }
+  const k = e.target.closest("#actKind button");
+  if (k) { act.f.kind = k.dataset.v; act.items = []; act.loaded = false; renderActivity(); loadActivity(); return; }
+  if (e.target.closest("#actMore")) { e.target.disabled = true; e.target.textContent = "Loading…"; loadActivity(true); }
+});
+async function loadProjectActivity(pid) {
+  try {
+    const r = await api(`/api/activity?target=${encodeURIComponent("project:" + pid)}&limit=8`);
+    rk.act = { pid, items: r.items };
+    const el = $("#rkActList");
+    if (el && rk.p?.id === pid) el.innerHTML = actFeed(r.items, { compact: true });
+  } catch { const el = $("#rkActList"); if (el) el.innerHTML = '<div class="act-none">Couldn’t load the activity.</div>'; }
+}
+$("#rankRoot").addEventListener("click", (e) => {
+  const w = e.target.closest("#rkAct [data-who]");
+  if (w) location.hash = "#/activity/" + encodeURIComponent(w.dataset.who);
+});
+
 /* ================================================================ command palette (Ctrl/⌘ K) */
 const cmdk = { items: [], sel: 0 };
 const cmdkIsOpen = () => !$("#cmdk").hidden;
@@ -1898,6 +2056,7 @@ function cmdkItems(q) {
     inProj && { label: "Check positions now", icon: icon.refresh, run: () => runCheck(rk.p.id) },
     inProj && { label: "Add keywords to this project", icon: icon.plus, run: () => addKeywordsModal(rk.p) },
     { label: "Rank tracker", icon: icon.track, run: () => { location.hash = "#/rank"; } },
+    { label: "Team activity", text: "team activity log history who", icon: icon.clock, run: () => { location.hash = "#/activity"; } },
     { label: "New rank tracking project", icon: icon.plus, run: () => { location.hash = "#/rank/new"; } },
     { label: "Switch light / dark theme", icon: icon.moon, hint: "⇧D", run: () => toggleTheme() },
     { label: "Keyboard shortcuts", icon: icon.kbd, hint: "?", run: shortcutsModal },
@@ -1918,6 +2077,10 @@ function cmdkItems(q) {
     label: r.seeds.join(", "), icon: icon.doc, meta: `${r.country.toUpperCase()} · ${fmt.format(r.keywords)} kw · ${ago(r.created)}`,
     run: () => { location.hash = "#/run/" + encodeURIComponent(r.id); }, prefetch: () => fetchRun(r.id).catch(() => {}),
   })), words.length ? 8 : 5);
+  if (words.length && act.people) take("People", act.people.map((u) => ({
+    label: u.name || u.email, text: `${u.name || ""} ${u.email || ""}`, icon: icon.user, meta: `${plural(u.count, "action")} · ${ago(u.last)}`,
+    run: () => { location.hash = "#/activity/" + encodeURIComponent(u.email || u.name); },
+  })), 4);
   take("Rank projects", (rk.projects || []).map((p) => ({
     label: p.name, text: `${p.name} ${p.domain}`, img: favicon(p.domain), meta: `${p.domain} · ${p.keywords} kw`,
     run: () => { location.hash = "#/rank/" + encodeURIComponent(p.id); }, prefetch: () => prefetchProject(p.id),

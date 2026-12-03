@@ -151,7 +151,7 @@ def _json(v):
 
 
 _PROJECT_COLS = ("id, name, domain, competitors, country, lang, location, depth, created, last_checked, last_error, "
-                 "device, last_credits")
+                 "device, last_credits, created_by")
 
 
 def _project(row):
