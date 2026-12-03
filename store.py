@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 def setting(key, default=""):
     """An environment variable (Vercel), else the value in the local .env file."""
     if os.environ.get(key):
-        return os.environ[key]
+        return os.environ[key].replace("﻿", "").strip()  # values pasted via some shells carry a BOM
     p = HERE / ".env"
     if p.exists():
         for line in p.read_text(encoding="utf-8").splitlines():
