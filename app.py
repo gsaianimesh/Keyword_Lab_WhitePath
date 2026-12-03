@@ -107,6 +107,31 @@ def apify_info():
     return _apify
 
 
+@app.get("/api/balances")
+def balances():
+    """Apify credit and Serper searches left, fetched in parallel (each is cached for 60 s)."""
+    kind = kw.load_env().get("KW_BACKEND", "")
+    try:
+        kind = kw.make_backend().kind
+    except RuntimeError:
+        pass
+    out = {"apify": None, "notice": None, "serper": None}
+
+    def _apify():
+        if kind in ("apify", "apify-labs"):
+            info = apify_info()
+            out["apify"] = info["credit"]
+            if kind == "apify" and info["plan"] == "FREE":
+                out["notice"] = ("Your Apify account is on the free plan, so the DataForSEO gateway actor runs in trial "
+                                 "mode: 1 request and 10 results per run. Set KW_BACKEND=apify-labs to use the free-plan actors.")
+
+    t = threading.Thread(target=_apify)
+    t.start()
+    out["serper"] = serper.balance(kw.load_env().get("SERPER_API_KEY"))
+    t.join(12)
+    return jsonify(out)
+
+
 @app.get("/api/config")
 def config():
     try:
@@ -115,16 +140,11 @@ def config():
                    "per_keyword_usd": be.per_keyword_usd}
     except RuntimeError as e:
         backend = {"kind": "free", "label": "Free", "paid": False, "error": str(e), "notice": None, "per_keyword_usd": 0}
-    if backend["kind"] in ("apify", "apify-labs"):
-        info = apify_info()
-        backend["credit"] = info["credit"]
-        if backend["kind"] == "apify" and info["plan"] == "FREE":
-            backend["notice"] = ("Your Apify account is on the free plan, so the DataForSEO gateway actor runs in trial "
-                                 "mode: 1 request and 10 results per run. Set KW_BACKEND=apify-labs to use the free-plan actors.")
+    # Balances (Apify credit, Serper searches left) are slow third-party calls: the page loads them
+    # separately from /api/balances so it can render straight away.
     return jsonify({
         "backend": backend,
         "sources": kw.sources(),
-        "serper": serper.balance(kw.load_env().get("SERPER_API_KEY")),
         "noise_words": kw.NOISE_WORDS,
         "storage": store().kind,
         "auth": bool(APP_PASSWORD),

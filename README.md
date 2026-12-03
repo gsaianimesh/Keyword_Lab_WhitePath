@@ -54,6 +54,7 @@ All optional. Each one switches on when its keys are in `.env` (copy `.env.examp
 - **Cleaning**: by default only keywords containing the seed words are kept (Options → "Only keywords containing the seed words"), and a noise list (youtube, lyrics, netflix…) is left out; edit it in Options. Near-duplicates with the same volume (plurals, word order, "a/the") are merged into one row with a **+N** tag listing the variants.
 - **Intent** is always filled: rules first, then the Google Ads competition level, else informational.
 - **CPC** is Google Ads' average cost per click converted from INR (`GOOGLE_ADS_CPC_TO_USD`, default 0.012).
+- **Keyboard**: Ctrl/⌘ K opens a palette to jump to any search, project, keyword or action. In tables, J/K move, Enter opens details (then ↑/↓ step through keywords), X selects; ? lists all shortcuts. KPI breakdowns (competition levels, position buckets) are clickable filters.
 - Country, options and seeds are remembered in the browser. Several seeds can be researched at once (press Enter after each).
 - **Top results**: the domains ranking for that keyword (from the in-house KD check).
 - **Opportunity** = volume / (KD + 10). Sort by it for easy wins.
