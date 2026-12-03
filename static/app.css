@@ -160,6 +160,12 @@ kbd {
 .ver { font-size: 12px; color: var(--text-3); }
 .signout { color: var(--text-2); padding: 4px 6px; margin-left: -6px; border-radius: 6px; }
 .signout:hover { background: var(--surface-3); color: var(--text); }
+.ver { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.me { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--text); }
+.me img, .me i { width: 22px; height: 22px; border-radius: 50%; flex: none; }
+.me i { display: grid; place-items: center; font-style: normal; font-size: 11px; font-weight: 600; background: var(--surface-3); color: var(--text-2); }
+.me b { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
+.me + .signout { margin-left: 0; font-size: 12px; color: var(--text-3); }
 .topbar, .scrim { display: none; }
 
 /* =================================================================== controls */

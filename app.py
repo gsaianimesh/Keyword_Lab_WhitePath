@@ -13,12 +13,16 @@ import datetime as dt
 import hashlib
 import hmac
 import io
+import json
 import os
+import pathlib
+import secrets
 import threading
 import time
 import traceback
 import uuid
 import webbrowser
+from urllib.parse import quote, urlencode
 
 import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
@@ -45,15 +49,35 @@ def store():
     return st
 
 
-# ---------------------------------------------------------------- password gate
+# ---------------------------------------------------------------- sign-in gate
+# Google sign-in (company accounts only) when GOOGLE_OAUTH_CLIENT_ID/SECRET are set; the shared password
+# (APP_PASSWORD) keeps working until then, or alongside it if ALLOW_PASSWORD_LOGIN=1.
+
+G_CLIENT_ID = setting("GOOGLE_OAUTH_CLIENT_ID")
+G_CLIENT_SECRET = setting("GOOGLE_OAUTH_CLIENT_SECRET")
+GOOGLE_ON = bool(G_CLIENT_ID and G_CLIENT_SECRET)
+ALLOWED_DOMAINS = [d.strip().lower().lstrip("@") for d in (setting("ALLOWED_EMAIL_DOMAINS") or "whitepath.in").split(",") if d.strip()]
+PASSWORD_ON = bool(APP_PASSWORD) and (not GOOGLE_ON or (setting("ALLOW_PASSWORD_LOGIN") or "") in ("1", "true", "yes"))
+AUTH_ON = GOOGLE_ON or PASSWORD_ON
+GOOGLE_TOKEN = hashlib.sha256(f"google|{G_CLIENT_ID}|{','.join(ALLOWED_DOMAINS)}".encode()).hexdigest()
+CANONICAL_HOST = (setting("CANONICAL_HOST") or "").strip().lower()  # e.g. keywordlab.whitepath.in
+
+
+def _signed_in():
+    tok = session.get("auth")
+    return (GOOGLE_ON and tok == GOOGLE_TOKEN) or (PASSWORD_ON and tok == AUTH_TOKEN)
+
 
 @app.before_request
 def gate():
-    if not APP_PASSWORD or request.path in ("/login", "/favicon.ico") or request.path.startswith("/static/"):
+    # One address for everyone: the *.vercel.app URL forwards to the company subdomain once it is set.
+    if CANONICAL_HOST and request.host.endswith(".vercel.app") and not request.path.startswith("/api/cron/"):
+        return redirect(f"https://{CANONICAL_HOST}{request.full_path.rstrip('?')}", code=308)
+    if not AUTH_ON or request.path in ("/login", "/favicon.ico", "/auth/google", "/auth/google/callback") or request.path.startswith("/static/"):
         return None
     if request.path.startswith("/api/cron/"):
         return None  # scheduled jobs authenticate with CRON_SECRET instead (see cron_rank)
-    if session.get("auth") == AUTH_TOKEN:
+    if _signed_in():
         return None
     if request.path.startswith("/api/"):
         return jsonify({"error": "Sign in required"}), 401
@@ -63,21 +87,67 @@ def gate():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        if APP_PASSWORD and hmac.compare_digest(request.form.get("password", "").encode(), APP_PASSWORD.encode()):
+        if PASSWORD_ON and hmac.compare_digest(request.form.get("password", "").encode(), APP_PASSWORD.encode()):
             session.permanent = True
             session["auth"] = AUTH_TOKEN
             return redirect("/")
         time.sleep(0.8)  # slow down guessing
         return redirect("/login?e=1")
-    if not APP_PASSWORD or session.get("auth") == AUTH_TOKEN:
+    if not AUTH_ON or _signed_in():
         return redirect("/")
-    return send_from_directory(app.static_folder, "login.html")
+    page = (pathlib.Path(app.static_folder) / "login.html").read_text(encoding="utf-8")
+    opts = {"google": GOOGLE_ON, "password": PASSWORD_ON, "domains": ALLOWED_DOMAINS}
+    return page.replace("/*LOGIN_OPTS*/", "window.KL_LOGIN = " + json.dumps(opts) + ";"), 200, {"Content-Type": "text/html; charset=utf-8"}
+
+
+def _origin():
+    proto = request.headers.get("X-Forwarded-Proto", request.scheme).split(",")[0].strip()
+    return f"{proto}://{request.host}"
+
+
+@app.get("/auth/google")
+def google_start():
+    if not GOOGLE_ON:
+        abort(404)
+    session["oauth_state"] = state = secrets.token_urlsafe(24)
+    params = {"client_id": G_CLIENT_ID, "redirect_uri": _origin() + "/auth/google/callback", "response_type": "code",
+              "scope": "openid email profile", "state": state, "prompt": "select_account"}
+    if len(ALLOWED_DOMAINS) == 1:
+        params["hd"] = ALLOWED_DOMAINS[0]  # Google's picker shows only accounts on that domain
+    return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params))
+
+
+@app.get("/auth/google/callback")
+def google_callback():
+    if not GOOGLE_ON:
+        abort(404)
+    state = session.pop("oauth_state", None)
+    if not state or not hmac.compare_digest(state, request.args.get("state", "")) or "code" not in request.args:
+        return redirect("/login?e=google")
+    try:
+        tok = requests.post("https://oauth2.googleapis.com/token", timeout=15, data={
+            "code": request.args["code"], "client_id": G_CLIENT_ID, "client_secret": G_CLIENT_SECRET,
+            "redirect_uri": _origin() + "/auth/google/callback", "grant_type": "authorization_code"}).json()
+        # Google checks the token's signature and expiry; we check it was issued to this app.
+        info = requests.get("https://oauth2.googleapis.com/tokeninfo", params={"id_token": tok["id_token"]}, timeout=15).json()
+    except Exception:
+        return redirect("/login?e=google")
+    email = (info.get("email") or "").lower()
+    ok = (info.get("aud") == G_CLIENT_ID and info.get("iss") in ("accounts.google.com", "https://accounts.google.com")
+          and str(info.get("email_verified")).lower() == "true" and email.rsplit("@", 1)[-1] in ALLOWED_DOMAINS)
+    if not ok:
+        return redirect("/login?e=domain" + ("&as=" + quote(email) if email else ""))
+    session.clear()
+    session.permanent = True
+    session["auth"] = GOOGLE_TOKEN
+    session["user"] = {"email": email, "name": info.get("name") or email.split("@")[0], "picture": info.get("picture")}
+    return redirect("/")
 
 
 @app.get("/logout")
 def logout():
     session.clear()
-    return redirect("/login" if APP_PASSWORD else "/")
+    return redirect("/login" if AUTH_ON else "/")
 
 
 # ---------------------------------------------------------------- pages + config
@@ -147,7 +217,8 @@ def config():
         "sources": kw.sources(),
         "noise_words": kw.NOISE_WORDS,
         "storage": store().kind,
-        "auth": bool(APP_PASSWORD),
+        "auth": AUTH_ON,
+        "user": session.get("user") if AUTH_ON else None,
         "countries": [{"code": c, "name": n} for c, (_, n) in sorted(kw.COUNTRIES.items(), key=lambda x: x[1][1])],
         "languages": [{"code": c, "name": n} for c, n in kw.LANGUAGES.items()],
     })

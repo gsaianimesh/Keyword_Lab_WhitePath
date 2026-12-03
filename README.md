@@ -92,8 +92,9 @@ Weekly Google positions for your domain (and up to 5 competitors) on a keyword l
 
 - **History** lives in Neon Postgres when `DATABASE_URL` is set (pooled URL); otherwise in `output/`. Apply the schema with `python migrate.py` (uses the direct URL); `--import-local` copies `output/*.json` searches in.
 - **Searches run one step per request** (`POST /api/jobs/<id>/step`), so each request stays well under Vercel's function limit; in-progress state is kept compressed in `kl_jobs`.
-- **Password**: set `APP_PASSWORD` (and `SECRET_KEY`) to require sign-in. Leave unset locally.
-- Env vars on Vercel: `DATABASE_URL`, `APP_PASSWORD`, `SECRET_KEY`, `GOOGLE_ADS_*`, `SERPER_API_KEY`, `APIFY_TOKEN`, `APIFY_IDEAS_ACTOR`, `KW_BACKEND`.
+- **Sign-in**: Google sign-in for company accounts when `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are set (a Google Cloud "Web application" OAuth client; redirect URI `https://<host>/auth/google/callback`). Only emails on `ALLOWED_EMAIL_DOMAINS` (default `whitepath.in`, comma-separated) get in. Until Google is set up, `APP_PASSWORD` works as a shared password; with Google on it is turned off unless `ALLOW_PASSWORD_LOGIN=1`. Needs `SECRET_KEY`. Leave all unset locally for no sign-in.
+- **Address**: `CANONICAL_HOST=keywordlab.whitepath.in` forwards the `*.vercel.app` URL there (cron calls excluded).
+- Env vars on Vercel: `DATABASE_URL`, `APP_PASSWORD`, `SECRET_KEY`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `ALLOWED_EMAIL_DOMAINS`, `CANONICAL_HOST`, `GOOGLE_ADS_*`, `SERPER_API_KEY`, `APIFY_TOKEN`, `APIFY_IDEAS_ACTOR`, `KW_BACKEND`.
 - `vercel deploy --prod`. Functions run in `cle1` (next to the Neon database in us-east-2).
 
 ## Files

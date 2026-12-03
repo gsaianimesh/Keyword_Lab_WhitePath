@@ -2015,8 +2015,10 @@ document.addEventListener("pointerover", (e) => {
   const prefs = loadPrefs(); // last country, language and options (before setMode, which saves)
   setMode(prefs.mode === "paid" && backend.paid ? "paid" : "free");
   $("#goBtn").disabled = false;
-  $(".ver").innerHTML = state.config.auth
-    ? `<a href="/logout" class="signout">Sign out</a>`
+  const u = state.config.user;
+  $(".ver").innerHTML = u
+    ? `<span class="me" title="${esc(u.email)}">${u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : `<i>${esc((u.name || u.email)[0].toUpperCase())}</i>`}<b>${esc((u.name || u.email).split(" ")[0])}</b></span><a href="/logout" class="signout">Sign out</a>`
+    : state.config.auth ? `<a href="/logout" class="signout">Sign out</a>`
     : `Local · ${state.config.storage === "postgres" ? "shared history" : "local history"}`;
   // Show the page straight away; saved searches fill in the sidebar and home when they arrive.
   addEventListener("hashchange", route);
