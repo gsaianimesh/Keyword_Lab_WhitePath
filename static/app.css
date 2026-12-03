@@ -290,6 +290,11 @@ kbd {
 .options { margin-top: 12px; padding: 16px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); box-shadow: var(--shadow-sm); animation: enter .2s var(--ease); }
 .opt-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .field span:first-child { display: block; font-size: 12px; font-weight: 500; color: var(--text-2); margin-bottom: 5px; }
+.opt-wide { grid-column: 1 / -1; }
+.chip-clear { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); font-size: 13px; font-weight: 500; cursor: pointer; }
+.chip-clear:hover { background: var(--surface-3); color: var(--text); }
+.examples .tip { color: var(--text-3); font-size: 13px; }
+.examples .tip em { font-style: normal; color: var(--text-2); }
 .opt-toggles { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 .cost { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--text-2); text-align: center; flex-wrap: wrap; }
 .cost b { color: var(--text); font-weight: 600; }
@@ -368,6 +373,9 @@ kbd {
 .banner b { font-weight: 600; }
 .banner.info { background: var(--info-bg); border-color: var(--info-border); color: var(--info-text); }
 .banner.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+.banner.note { background: var(--surface); border-color: var(--border); color: var(--text-2); }
+.banner.note b { color: var(--text); }
+.banner .btn { margin-left: auto; flex: none; }
 
 /* =================================================================== KPIs */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
@@ -491,6 +499,9 @@ td.kw { white-space: normal; min-width: 220px; max-width: 380px; }
 tr:hover .kw-tools { opacity: 1; }
 .mini { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; border: 0; background: transparent; color: var(--text-3); cursor: pointer; }
 .mini:hover { background: var(--border); color: var(--text); }
+.var-tag { font: 600 10.5px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--surface-3); color: var(--text-2); cursor: help; }
+.score-btn { height: 24px; padding: 0 9px; border: 1px dashed var(--border-strong); border-radius: 6px; background: transparent; color: var(--text-2); font-size: 12px; font-weight: 500; cursor: pointer; }
+.score-btn:hover { border-style: solid; color: var(--text); background: var(--surface); }
 .q-tag { font: 600 10px var(--mono); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border-strong); color: var(--text-3); }
 .cb { width: 40px; padding-right: 0 !important; }
 .cb input { width: 15px; height: 15px; accent-color: var(--ink); cursor: pointer; vertical-align: middle; }
@@ -684,6 +695,20 @@ td.rk-url a:hover { color: var(--accent-text); text-decoration: underline; }
 .rk-form .segmented button { flex: 1; }
 .rk-form .form-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
 .rk-form .cost { justify-content: flex-start; text-align: left; margin: 0; }
+
+.kpi-src { margin-left: auto; font: 500 10.5px var(--mono); padding: 1px 6px; border-radius: 5px; background: var(--surface-3); color: var(--text-3); }
+.link-btn.inline { padding: 0 2px; font-size: 12.5px; vertical-align: baseline; }
+.rk-kpis .kpi .v .rk-moves { display: inline-flex; gap: 8px; margin-left: 4px; }
+.rk-kpis .kpi .v .rk-moves .dl { font-size: 14px; }
+.bk-rows { display: grid; gap: 3px; margin-top: 8px; }
+.bk-row { display: grid; grid-template-columns: 1fr auto 40px; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
+.bk-row b { font-weight: 600; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+.bk-row .dl { font-size: 12px; justify-self: end; }
+.bk { display: inline-flex; align-items: center; gap: 6px; }
+.bk::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--c, var(--border-strong)); }
+.unchecked { font-size: 12px; font-weight: 500; color: var(--text-3); font-style: italic; white-space: nowrap; }
+.m-fields { display: grid; gap: 12px; }
+.m-fields .field > span:first-child em { font-style: normal; font-weight: 400; color: var(--text-3); }
 
 /* =================================================================== modal */
 .modal-scrim { position: fixed; inset: 0; z-index: 55; display: grid; place-items: center; padding: 16px; background: rgba(9, 9, 11, .35); backdrop-filter: blur(2px); animation: fadein .15s; }

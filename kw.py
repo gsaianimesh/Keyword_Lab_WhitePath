@@ -686,9 +686,74 @@ def opportunity(r):
 
 
 def kd_label(kd):
+    """Keyword Lab's own competition scale (site strength of the Google top 10). It runs well below
+    Ahrefs / Keywords Everywhere KD on the same keyword, so it is labelled as competition, not 'easy'."""
     if kd is None:
         return ""
-    return "Easy" if kd < 30 else "Medium" if kd < 50 else "Hard" if kd < 70 else "Very hard"
+    return "Low" if kd < 30 else "Medium" if kd < 50 else "High" if kd < 70 else "Very high"
+
+
+# Words that drag in off-topic Autocomplete/Planner ideas ("youtube chief marketing officer", "mentor quotes").
+# Editable per search in Options; whole-word match.
+NOISE_WORDS = ["youtube", "facebook", "instagram", "linkedin", "twitter", "tiktok", "reddit", "quora", "wikipedia",
+               "netflix", "spotify", "lyrics", "song", "songs", "movie", "movies", "film", "series", "episode", "game",
+               "games", "meme", "memes", "wallpaper", "wallpapers", "quotes", "tattoo", "drawing", "cartoon", "anime"]
+
+
+def seed_match(keyword, seeds):
+    """True if the keyword contains every meaningful word of at least one seed (word order free, plurals ok)."""
+    t = tokens(keyword)
+    return any(tokens(s) <= t for s in seeds if tokens(s))
+
+
+ARTICLES = {"a", "an", "the"}
+
+
+def dup_key(keyword):
+    """Words that make two phrasings the same search: order-free, singular/plural, ignoring a/an/the.
+    Question words, 'near me', 'best' etc. are kept, because they change what the searcher wants."""
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", keyword.lower()):
+        if w in ARTICLES:
+            continue
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        out.add(w)
+    return frozenset(out)
+
+
+def _natural_order(keyword, seeds):
+    """1 if the keyword keeps some seed's words in the seed's order ('fractional cmo', not 'cmo fractional')."""
+    ws = keyword.split()
+    for s in seeds:
+        it = iter(ws)
+        if all(any(w == x or w.rstrip("s") == x.rstrip("s") for x in it) for w in s.split()):
+            return 1
+    return 0
+
+
+def dedupe(rows, seeds=()):
+    """Merge near-duplicates: the same words (any order, singular/plural, a/an/the aside) AND the same volume.
+    The head is the seed itself or the most natural phrasing; the others are kept on it as r['variants']."""
+    groups = {}
+    for r in rows:
+        groups.setdefault((dup_key(r["keyword"]), r["volume"]), []).append(r)
+    out, merged = [], 0
+    for (toks, _vol), rs in groups.items():
+        if len(rs) == 1 or not toks:
+            out += rs
+            continue
+        rs.sort(key=lambda r: (r["keyword"] not in seeds, -_natural_order(r["keyword"], seeds), r["kd"] is None,
+                               len(r["keyword"]), r["keyword"]))
+        head = rs[0]
+        head["variants"] = [r["keyword"] for r in rs[1:]]
+        for r in rs[1:]:  # carry over anything the head lacks
+            for f in ("kd", "kd_source", "serp_top", "intent", "cpc", "competition", "trend", "trend_end"):
+                if head.get(f) in (None, [], "") and r.get(f) not in (None, [], ""):
+                    head[f] = r[f]
+        merged += len(rs) - 1
+        out.append(head)
+    return out, merged
 
 
 def is_question(kw):
@@ -705,7 +770,8 @@ def resolve_country(country):
 
 
 def new_job(seeds, country="in", lang="en", limit=500, depth=1, min_volume=0, use_autocomplete=True,
-            free=False, use_cache=True, backend=None, serp_kd=True, kd_limit=50, deep=True, planner_limit=3000):
+            free=False, use_cache=True, backend=None, serp_kd=True, kd_limit=50, deep=True, planner_limit=3000,
+            strict=True, exclude=None):
     """A resumable pipeline state (plain JSON). Run it with run_step() until state['result'] is set.
     Each step is a separate call, so the web app can run one step per request (fits serverless limits)."""
     seeds = [s.strip().lower() for s in seeds if s and s.strip()]
@@ -716,7 +782,9 @@ def new_job(seeds, country="in", lang="en", limit=500, depth=1, min_volume=0, us
            "limit": max(10, min(int(limit), 1000)), "depth": max(0, min(int(depth), 4))}
     params = {"seeds": seeds, "min_volume": int(min_volume), "use_autocomplete": bool(use_autocomplete),
               "free": bool(free), "use_cache": bool(use_cache), "backend": backend, "serp_kd": bool(serp_kd),
-              "kd_limit": int(kd_limit), "deep": bool(deep), "planner_limit": int(planner_limit)}
+              "kd_limit": int(kd_limit), "deep": bool(deep), "planner_limit": int(planner_limit),
+              "strict": bool(strict),
+              "exclude": sorted({w.strip().lower() for w in (NOISE_WORDS if exclude is None else exclude) if w.strip()})}
     return {"params": params, "ctx": ctx, "rows": {}, "spent": 0.0, "warnings": [], "used": [],
             "gads_ok": True, "steps": plan_steps(free, use_autocomplete, serp_kd, backend), "next": 0, "result": None}
 
@@ -785,9 +853,10 @@ def run_step(state, log=print):
 
     elif name == "difficulty":
         serp = kdlib.serp_provider(env)
-        out = _kept(state)
+        out, _ = dedupe(_kept(state), seeds)  # score what will be shown: on-topic, no duplicates
+        on_topic_first = lambda r: (0 if seed_match(r["keyword"], seeds) else 1, -(r.get("volume") or 0))
         try:
-            if serp and (kdlib.estimate_kd(out, serp, cc, lang, limit=p["kd_limit"], log=log)
+            if serp and (kdlib.estimate_kd(out, serp, cc, lang, limit=p["kd_limit"], log=log, order=on_topic_first)
                          or any(r.get("kd_source") for r in out)):
                 if "in-house KD" not in state["used"]:
                     state["used"].append("in-house KD")
@@ -807,9 +876,24 @@ def run_step(state, log=print):
     return name
 
 
-def _kept(state):
-    mv = state["params"]["min_volume"]
-    return [r for r in state["rows"].values() if (r["volume"] or 0) >= mv or (r["volume"] is None and mv <= 0)]
+def _kept(state, counts=None):
+    """Rows that pass min volume, the off-topic word list and (if strict) contain the seed words."""
+    p = state["params"]
+    mv, seeds = p["min_volume"], p["seeds"]
+    excl = set(p.get("exclude") or [])
+    strict = p.get("strict", False)
+    out, off = [], 0
+    for r in state["rows"].values():
+        if not ((r["volume"] or 0) >= mv or (r["volume"] is None and mv <= 0)):
+            continue
+        words = set(re.findall(r"[a-z0-9]+", r["keyword"]))
+        if (excl and words & excl) or (strict and not seed_match(r["keyword"], seeds)):
+            off += 1
+            continue
+        out.append(r)
+    if counts is not None:
+        counts["offtopic"] = off
+    return out
 
 
 def research(seeds, log=print, step=noop, **kw):
@@ -825,12 +909,17 @@ def _finalize(state, be, log):
     p, ctx = state["params"], state["ctx"]
     seeds, cc, loc, lang, min_volume = p["seeds"], ctx["cc"], ctx["loc"], ctx["lang"], p["min_volume"]
     country_name, used = ctx["country_name"], state["used"]
-    out = _kept(state)
+    counts = {}
+    out, merged = dedupe(_kept(state, counts), seeds)
+    if counts.get("offtopic"):
+        log(f"Left out {counts['offtopic']} off-topic keywords" + (" (no seed words, or an excluded word)" if p.get("strict") else ""))
+    if merged:
+        log(f"Merged {merged} near-duplicate keywords")
     for r in out:
         if not r["intent"]:
-            # word rules first; otherwise advertisers bidding on it means people buy from this search
+            # word rules; else advertisers bidding means people buy from it; else informational
             r["intent"] = kdlib.rule_intent(r["keyword"]) or (
-                "commercial" if str(r["competition"]).upper() in ("HIGH", "MEDIUM") else None)
+                "commercial" if str(r["competition"]).upper() in ("HIGH", "MEDIUM") else kdlib.DEFAULT_INTENT)
     cluster(out, seeds)
     for r in out:
         r["opportunity"] = opportunity(r)
@@ -855,6 +944,8 @@ def _finalize(state, be, log):
         "clusters": len({r["cluster"] for r in out}),
         "questions": sum(1 for r in out if r["question"]),
         "trend_end": max((r["trend_end"] for r in out if r.get("trend_end")), default=None),
+        "offtopic_removed": counts.get("offtopic", 0), "merged": merged,
+        "strict": p.get("strict", False), "exclude": p.get("exclude", []),
     }
     season = [0] * 12
     for r in out:
@@ -864,6 +955,30 @@ def _finalize(state, be, log):
     meta["id"] = run_id_for(meta)
     log(f"Done: {len(out)} keywords, {meta['clusters']} clusters, spent ${meta['spent_usd']:.4f}")
     return {"meta": meta, "rows": out}
+
+
+def refresh_scores(result):
+    """Recompute per-row labels and the summary KD after KD changed (e.g. on-demand scoring)."""
+    for r in result["rows"]:
+        r["difficulty"] = kd_label(r.get("kd"))
+        r["opportunity"] = opportunity(r)
+    kds = [r["kd"] for r in result["rows"] if r.get("kd") is not None]
+    result["meta"]["avg_kd"] = round(sum(kds) / len(kds)) if kds else None
+    result["meta"]["median_kd"] = round(statistics.median(kds)) if kds else None
+
+
+def score_keywords(result, keywords, log=print):
+    """On demand: in-house KD for chosen keywords of a saved search. Returns (searches used, updated rows)."""
+    serp = kdlib.serp_provider(load_env())
+    if not serp:
+        raise RuntimeError("SERPER_API_KEY is not set.")
+    want = {k.strip().lower() for k in keywords}
+    rows = [r for r in result["rows"] if r["keyword"] in want]
+    todo = [r for r in rows if r.get("kd") is None]
+    used = kdlib.estimate_kd(todo, serp, result["meta"]["country"], result["meta"]["lang"], limit=len(todo), log=log) \
+        if todo else 0
+    refresh_scores(result)
+    return used, rows
 
 
 # ---------------------------------------------------------------- saving

@@ -134,11 +134,9 @@ class Serper:
         self.key = key
 
     def top10(self, keyword, gl, hl):
-        r = requests.post("https://google.serper.dev/search", timeout=30,
-                          headers={"X-API-KEY": self.key, "Content-Type": "application/json"},
-                          json={"q": keyword, "gl": gl, "hl": hl, "num": 10})
-        r.raise_for_status()
-        return [o["link"] for o in (r.json().get("organic") or []) if o.get("link")][:10]
+        import serper
+        d = serper.search(self.key, {"q": keyword, "gl": gl, "hl": hl, "num": 10})
+        return [o["link"] for o in (d.get("organic") or []) if o.get("link")][:10]
 
 
 def serp_provider(env):
@@ -147,37 +145,67 @@ def serp_provider(env):
     return None
 
 
+# Shared result cache (set by the web app to a Postgres-backed one) so the same keyword gets the same
+# KD in every search and nobody pays twice for it. Falls back to local files (CLI).
+SHARED_CACHE = None     # object with get(key) -> list|None and put(key, urls)
+CACHE_DAYS = 14
+
+
 def _serp_cached(provider, keyword, gl, hl):
     key = hashlib.sha1(f"serp|{provider.name}|{keyword}|{gl}|{hl}".encode()).hexdigest()
+    if SHARED_CACHE is not None:
+        try:
+            hit = SHARED_CACHE.get(key)
+            if hit is not None:
+                return hit, True
+        except Exception:
+            pass
     p = CACHE / f"serp_{key}.json"
-    if p.exists():
+    if p.exists() and time.time() - p.stat().st_mtime < CACHE_DAYS * 86400:
         return json.loads(p.read_text(encoding="utf-8")), True
     urls = provider.top10(keyword, gl, hl)
-    CACHE.mkdir(exist_ok=True)
-    p.write_text(json.dumps(urls), encoding="utf-8")
+    if SHARED_CACHE is not None:
+        try:
+            SHARED_CACHE.put(key, urls)
+        except Exception:
+            pass
+    try:
+        CACHE.mkdir(exist_ok=True)
+        p.write_text(json.dumps(urls), encoding="utf-8")
+    except OSError:
+        pass
     return urls, False
 
 
-def estimate_kd(rows, provider, gl, hl, limit=50, log=print):
-    """Fill r['kd'] for up to `limit` rows (highest volume first) that have no KD. Adds r['serp_top']."""
+def estimate_kd(rows, provider, gl, hl, limit=50, log=print, order=None):
+    """Fill r['kd'] for up to `limit` rows that have no KD. Adds r['serp_top'].
+    `order` ranks which rows to score first (default: highest volume). Returns new Serper searches used."""
+    import serper
     todo = [r for r in rows if r.get("kd") is None]
-    todo.sort(key=lambda r: -(r.get("volume") or 0))
+    todo.sort(key=order or (lambda r: -(r.get("volume") or 0)))
     todo = todo[:limit]
     if not todo:
         return 0
     ranks = load_tranco(log)
     log(f"Estimating difficulty from Google top 10 for {len(todo)} keywords...")
     fresh = 0
+    stop = {"err": None}
 
     def one(r):
+        if stop["err"]:
+            return r, None, stop["err"], False
         try:
             urls, cached = _serp_cached(provider, r["keyword"], gl, hl)
+        except serper.SerperError as e:
+            if "credits" in str(e) or "API key" in str(e):
+                stop["err"] = str(e)  # no point trying the rest
+            return r, None, str(e), False
         except Exception as e:
             return r, None, str(e), False
         return r, urls, None, cached
 
     errors = 0
-    with ThreadPoolExecutor(max_workers=10) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         for r, urls, err, cached in ex.map(one, todo):
             if err:
                 errors += 1
@@ -190,8 +218,10 @@ def estimate_kd(rows, provider, gl, hl, limit=50, log=print):
             if kd is not None:
                 r["kd"] = kd
                 r["kd_source"] = "serp"
-            r["serp_top"] = list(dict.fromkeys(domains))[:5]
+            r["serp_top"] = list(dict.fromkeys(domains))[:10]
     log(f"  {len(todo) - errors} estimated ({fresh} new Google searches, rest cached)")
+    if stop["err"]:
+        log(f"  ! Stopped early: {stop['err']}")
     return fresh
 
 
@@ -199,10 +229,12 @@ def estimate_kd(rows, provider, gl, hl, limit=50, log=print):
 
 _RULES = [
     ("navigational", r"\b(login|log in|sign in|signin|official site|official website|customer care|contact number|helpline|app download)\b"),
-    ("transactional", r"\b(buy|price|prices|pricing|cost|cheap|order|shop|deal|deals|discount|coupon|sale|for sale|hire|book|booking|wholesale|wholesalers?|suppliers?|manufacturers?|dealers?|distributors?|near me|online|quote|rates?)\b"),
-    ("commercial", r"\b(best|top|vs|versus|review|reviews|compare|comparison|alternatives?|companies|company|agency|agencies|services?|providers?|brands?|vendors?|platforms?|tools?|software)\b"),
-    ("informational", r"^(how|what|what's|whats|why|when|where|which|who|is|are|can|does|do|should|will)\b|\b(guide|tips|ideas|meaning|definition|examples?|tutorial|benefits|history|list|types|process|steps|kya|kaise)\b"),
+    ("informational", r"^(how|what|what's|whats|why|when|where|which|who|is|are|can|does|do|should|will)\b|\b(meaning|definition|vs\.? meaning)\b"),
+    ("transactional", r"\b(buy|price|prices|pricing|cost|cheap|order|shop|deal|deals|discount|coupon|sale|for sale|hire|book|booking|wholesale|wholesalers?|suppliers?|manufacturers?|dealers?|distributors?|near me|online|quote|rates?|jobs?|vacanc(?:y|ies)|hiring|openings?|recruitment|apply|internships?)\b"),
+    ("commercial", r"\b(best|top|vs|versus|review|reviews|compare|comparison|alternatives?|companies|company|agency|agencies|services?|providers?|brands?|vendors?|platforms?|tools?|software|courses?|programmes?|programs?|training|certifications?|coach(?:es|ing)?|consultants?|firms?)\b"),
+    ("informational", r"\b(guide|tips|ideas|examples?|tutorial|benefits|history|list|types|process|steps|salary|salaries|age|rules|act|kya|kaise)\b"),
 ]
+DEFAULT_INTENT = "informational"  # nothing commercial about the wording and no advertisers bidding
 
 
 def rule_intent(keyword):

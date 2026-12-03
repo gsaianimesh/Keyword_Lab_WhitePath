@@ -5,6 +5,7 @@ Where searches (runs) and in-progress jobs are kept.
   otherwise         -> local files: output/<id>.json for runs, .cache/jobs/<id>.json for jobs
 """
 
+import atexit
 import base64
 import json
 import os
@@ -92,9 +93,16 @@ class PgStore:
         # A small shared pool: requests reuse warm connections instead of paying TLS setup every time.
         # max_idle closes connections before Neon's pooler / scale-to-zero drops them underneath us.
         # prepare_threshold=None: required behind Neon's pooled (PgBouncer, transaction mode) endpoint.
-        self.pool = ConnectionPool(url, min_size=0, max_size=6, max_idle=45, timeout=30, open=True,
+        self.pool = ConnectionPool(url, min_size=0, max_size=8, max_idle=45, timeout=30, open=True,
                                    kwargs={"autocommit": True, "prepare_threshold": None, "connect_timeout": 15},
                                    check=ConnectionPool.check_connection if not os.environ.get("VERCEL") else None)
+        atexit.register(self._close)
+
+    def _close(self):
+        try:
+            self.pool.close(timeout=2)
+        except Exception:
+            pass
 
     @contextmanager
     def _conn(self):
@@ -151,6 +159,26 @@ class PgStore:
         if job.get("state_z"):
             job["state"] = json.loads(zlib.decompress(base64.b64decode(job.pop("state_z"))))
         return job
+
+
+class PgSerpCache:
+    """Shared Google top-10 cache for difficulty scoring (kd.SHARED_CACHE): same keyword, same score,
+    for everyone, for 14 days."""
+
+    def __init__(self, st):
+        self.st = st
+
+    def get(self, key):
+        with self.st._conn() as c:
+            r = c.execute("select urls from kl_serp where key = %s and fetched > now() - interval '14 days'",
+                          (key,)).fetchone()
+        return r[0] if r else None
+
+    def put(self, key, urls):
+        from psycopg.types.json import Jsonb
+        with self.st._conn() as c:
+            c.execute("""insert into kl_serp (key, urls, fetched) values (%s, %s, now())
+                         on conflict (key) do update set urls = excluded.urls, fetched = now()""", (key, Jsonb(urls)))
 
 
 class HybridStore(PgStore):

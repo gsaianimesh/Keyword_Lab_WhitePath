@@ -8,12 +8,15 @@ const PAGE = 100;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const EXAMPLES = ["corporate gifting", "standing desk", "diwali gifts for employees"];
 
+// Keyword Lab's own competition scale (how strong the sites in Google's top 10 are). It runs well below
+// Ahrefs / Keywords Everywhere KD for the same keyword, so the labels describe competition, not "easy".
 const KD_LEVELS = [
-  { name: "Easy", c: "var(--kd-easy)", range: "0–29" },
+  { name: "Low", c: "var(--kd-easy)", range: "0–29" },
   { name: "Medium", c: "var(--kd-med)", range: "30–49" },
-  { name: "Hard", c: "var(--kd-hard)", range: "50–69" },
-  { name: "Very hard", c: "var(--kd-vhard)", range: "70–100" },
+  { name: "High", c: "var(--kd-hard)", range: "50–69" },
+  { name: "Very high", c: "var(--kd-vhard)", range: "70–100" },
 ];
+const KD_NOTE = "Keyword Lab's own scale: how strong the sites in Google's top 10 are. It runs about 25–40 points below Ahrefs or Keywords Everywhere KD for the same keyword, so compare keywords with each other here, not with those tools.";
 const INTENTS = {
   informational: { label: "Informational", c: "var(--i-info)" },
   commercial: { label: "Commercial", c: "var(--i-comm)" },
@@ -60,7 +63,7 @@ async function copy(text, msg) {
   try { await navigator.clipboard.writeText(text); toast(msg || "Copied"); } catch { toast("Couldn't copy to clipboard"); }
 }
 const debounce = (fn, ms = 150) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-const kdLabel = (kd) => kd == null ? "" : kd < 30 ? "Easy" : kd < 50 ? "Medium" : kd < 70 ? "Hard" : "Very hard";
+const kdLabel = (kd) => kd == null ? "" : kd < 30 ? "Low" : kd < 50 ? "Medium" : kd < 70 ? "High" : "Very high";
 const kdColor = (kd) => (KD_LEVELS.find((l) => l.name === kdLabel(kd)) || {}).c || "var(--text-3)";
 const dayKey = (d) => d.toISOString().slice(0, 10);
 const favicon = (d) => `https://www.google.com/s2/favicons?domain=${encodeURIComponent(d)}&sz=64`;
@@ -373,6 +376,8 @@ function renderSources() {
     const left = backend.credit?.left;
     rows.push([left == null ? "on" : left < 1 ? "warn" : "on", "Apify", left == null ? "on" : `$${left.toFixed(2)} left`]);
   } else if (backend.kind === "dataforseo") rows.push(["on", "DataForSEO", "direct"]);
+  const sb = state.config.serper;
+  if (sb && sb.balance != null) rows.splice(2, 0, [sb.balance < 300 ? "warn" : "on", "Serper", `${fmt.format(sb.balance)} searches left`]);
   $("#sources").innerHTML = `<h5>Data sources</h5>${rows.map(([s, n, v]) => `<div class="src"><span class="dot ${s}"></span><b>${n}</b><span>${v}</span></div>`).join("")}`;
   const parts = [sources.google_ads && "Google Ads volumes", "Autocomplete", sources.serp_kd && "SERP difficulty"].filter(Boolean);
   $("#heroPill").innerHTML = `<span class="dot on"></span>${parts.join(" · ")} · free`;
@@ -394,12 +399,34 @@ function renderRecent() {
 /* ================================================================ home / form */
 const seedInput = $("#seedInput");
 function renderChips() {
-  $("#chips").innerHTML = state.seeds.map((s, i) => `<span class="chip">${esc(s)}<button type="button" data-i="${i}" aria-label="Remove ${esc(s)}">${icon.x}</button></span>`).join("");
+  $("#chips").innerHTML = state.seeds.map((s, i) => `<span class="chip">${esc(s)}<button type="button" data-i="${i}" aria-label="Remove ${esc(s)}">${icon.x}</button></span>`).join("")
+    + (state.seeds.length > 1 ? `<button type="button" class="chip-clear" data-clear title="Remove all seeds">Clear all</button>` : "");
   seedInput.placeholder = state.seeds.length ? "Add another seed…" : "Enter a seed keyword, e.g. corporate gifting";
-  $("#examples").innerHTML = state.seeds.length || state.runs.length > 2 ? "" :
-    `<span>Try</span>${EXAMPLES.map((x) => `<button type="button" data-ex="${esc(x)}">${esc(x)}</button>`).join("")}`;
+  $("#examples").innerHTML = state.seeds.length > 1 ? "" : state.runs.length > 2
+    ? `<span class="tip">Tip: several narrow seeds beat one broad word. Separate them with commas, e.g. <em>fractional cfo, fractional cmo, fractional coo</em></span>`
+    : `<span>Try</span>${EXAMPLES.map((x) => `<button type="button" data-ex="${esc(x)}">${esc(x)}</button>`).join("")}`;
   updateCost();
 }
+
+/* Remember the last country, language and options between visits (per browser). */
+const PREF_FIELDS = ["country", "lang", "minVol", "kdLimit", "useAc", "useDeep", "useSerp", "useCache", "strict", "exclude"];
+function savePrefs() {
+  const p = { mode: state.mode };
+  for (const id of PREF_FIELDS) { const el = $("#" + id); if (el) p[id] = el.type === "checkbox" ? el.checked : el.value; }
+  try { localStorage.setItem("kl-prefs", JSON.stringify(p)); } catch {}
+}
+function loadPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem("kl-prefs") || "{}"); } catch {}
+  for (const id of PREF_FIELDS) {
+    const el = $("#" + id);
+    if (!el || p[id] === undefined) continue;
+    if (el.type === "checkbox") el.checked = !!p[id];
+    else if (el.tagName !== "SELECT" || [...el.options].some((o) => o.value === p[id])) el.value = p[id];
+  }
+  return p;
+}
+for (const id of PREF_FIELDS) $("#" + id)?.addEventListener("change", savePrefs);
 function addSeeds(text) {
   for (const p of text.split(/[\n,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean))
     if (!state.seeds.includes(p) && state.seeds.length < 20) state.seeds.push(p);
@@ -420,6 +447,7 @@ $("#seedBox").addEventListener("click", (e) => {
   if (e.target.closest("#goBtn")) return;
   const b = e.target.closest("button[data-i]");
   if (b) { state.seeds.splice(+b.dataset.i, 1); renderChips(); }
+  if (e.target.closest("[data-clear]")) { state.seeds = []; renderChips(); }
   seedInput.focus();
 });
 $("#examples").addEventListener("click", (e) => { const b = e.target.closest("[data-ex]"); if (b) { addSeeds(b.dataset.ex); seedInput.focus(); } });
@@ -433,6 +461,7 @@ function setMode(m) {
   for (const b of $("#mode").children) { b.classList.toggle("on", b.dataset.v === m); b.setAttribute("aria-checked", b.dataset.v === m); }
   for (const id of ["limit", "depth"]) $("#" + id).disabled = m !== "paid";
   updateCost();
+  savePrefs();
 }
 $("#mode").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && !b.disabled) setMode(b.dataset.v); });
 
@@ -459,10 +488,12 @@ for (const id of ["limit", "depth", "useSerp", "kdLimit"]) $("#" + id).addEventL
 function showHome(prefill) {
   show("home");
   if (prefill) {
-    state.seeds = [...prefill.seeds];
+    state.seeds = [...prefill.seeds]; // replaces the previous chips (use "Clear all" to start over)
     $("#country").value = prefill.country;
     $("#lang").value = prefill.lang;
     if (prefill.limit) $("#limit").value = prefill.limit;
+    if (prefill.strict !== undefined) $("#strict").checked = !!prefill.strict;
+    if (Array.isArray(prefill.exclude)) $("#exclude").value = prefill.exclude.join(", ");
     if (state.config.backend.paid) setMode(prefill.backend && prefill.backend !== "free" && prefill.paid ? "paid" : "free");
   }
   renderChips();
@@ -481,7 +512,9 @@ $("#form").addEventListener("submit", async (e) => {
       limit: +$("#limit").value || 200, depth: +$("#depth").value, min_volume: +$("#minVol").value || 0,
       autocomplete: $("#useAc").checked, deep: $("#useDeep").checked, no_cache: !$("#useCache").checked,
       serp_kd: $("#useSerp").checked, kd_limit: +$("#kdLimit").value || 0,
+      strict: $("#strict").checked, exclude: $("#exclude").value.split(/[,\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean),
     };
+    savePrefs();
     const { job } = await api("/api/research", { method: "POST", body: JSON.stringify(body) });
     state.jobSeeds = [...state.seeds];
     location.hash = "#/job/" + job;
@@ -521,8 +554,12 @@ async function showJob(id) {
   clearInterval(state.poll);
   renderJob(job);
   if (job.status === "done") {
-    await loadRuns();
-    setTimeout(() => location.replace("#/run/" + encodeURIComponent(job.run_id)), 450);
+    const target = "#/run/" + encodeURIComponent(job.run_id);
+    $("#jobActions").innerHTML = `<a class="btn btn-ink" href="${target}">Open results →</a>`;
+    try { await loadRuns(); } catch {}
+    location.replace(target);
+    // Belt and braces: if the hash change didn't take us there, open the results directly.
+    setTimeout(() => { if (!$("#view-job").hidden && state.activeJob === id) showRun(job.run_id); }, 1000);
   }
 }
 
@@ -565,6 +602,7 @@ async function showRun(id, tab) {
     $("#body").innerHTML = '<div class="empty">Loading…</div>';
     try { data = await api("/api/runs/" + encodeURIComponent(id)); }
     catch { $("#body").innerHTML = '<div class="empty"><b>Search not found</b>It may have been deleted.</div>'; return; }
+    for (const r of data.rows) r.difficulty = kdLabel(r.kd); // older searches stored the old label names
     state.runCache.set(id, data);
   }
   if (state.run !== data) {
@@ -597,6 +635,9 @@ function renderRun() {
   const banners = [];
   if (!hasMetrics()) banners.push(`<div class="banner info">${icon.info}<div><b>Ideas only.</b> This search ran before volumes were connected. Click <b>Edit search</b> and run it again for volume, difficulty and trends.</div></div>`);
   for (const w of meta.warnings || []) banners.push(`<div class="banner warn">${icon.warn}<div>${esc(w)}</div></div>`);
+  const cleaned = [meta.offtopic_removed && `left out <b>${fmt.format(meta.offtopic_removed)}</b> off-topic keywords${meta.strict ? " (no seed words, or an excluded word)" : ""}`,
+                   meta.merged && `merged <b>${fmt.format(meta.merged)}</b> near-duplicates (same words, same volume)`].filter(Boolean);
+  if (cleaned.length) banners.push(`<div class="banner note">${icon.filter}<div>Cleaned up: ${cleaned.join(" and ")}. Change this under <b>Edit search → Options</b>.</div></div>`);
   $("#banners").innerHTML = banners.join("");
 
   renderKpis();
@@ -652,7 +693,7 @@ function renderCharts() {
   if (pts.length >= 3) {
     const easy = pts.filter((p) => p.kd < 30).length;
     mc.innerHTML = `<div class="c-head"><div><h3>Opportunity map</h3><p>Volume vs. difficulty · ${fmt.format(pts.length)} scored keywords · click a dot</p></div>
-      <div class="c-note">Easy wins<b>${fmt.format(easy)}</b></div></div><div class="plot" id="mapPlot"></div>`;
+      <div class="c-note">Low competition<b>${fmt.format(easy)}</b></div></div><div class="plot" id="mapPlot"></div>`;
     drawMap($("#mapPlot"), pts);
   } else mc.innerHTML = `<div class="c-head"><div><h3>Opportunity map</h3><p>Volume vs. difficulty</p></div></div><div class="c-empty">Difficulty wasn't scored in this search. Turn on in-house difficulty under Options.</div>`;
 }
@@ -743,7 +784,7 @@ function columns() {
     { key: "keyword", label: "Keyword", cls: "kw", sort: true },
     m && { key: "intent", label: "Intent", sort: true },
     m && { key: "volume", label: "Volume", cls: "r", sort: true, first: "desc" },
-    m && { key: "kd", label: "KD", sort: true, first: "asc", tip: "Keyword difficulty, 0–100. Dashed ring = in-house estimate from the Google top 10." },
+    m && { key: "kd", label: "Competition", sort: true, first: "asc", tip: KD_NOTE + " Click Score on a row, or tick rows and use Score in the bar below, to score more." },
     m && { key: "cpc", label: "CPC", cls: "r", sort: true, first: "desc" },
     m && { key: "opportunity", label: "Opp.", cls: "r", sort: true, first: "desc", tip: "Volume ÷ (KD + 10). Higher = more traffic per unit of difficulty." },
     m && rows.some((r) => r.trend?.length) && { key: "trend", label: "12-mo trend", cls: "c" },
@@ -756,12 +797,14 @@ function cell(c, r, maxVol) {
   const { meta } = state.run;
   switch (c.key) {
     case "keyword":
-      return `<div class="kw-cell"><span class="kw-text">${esc(r.keyword)}</span>${r.question && state.tab !== "questions" ? '<span class="q-tag">Q</span>' : ""}
+      return `<div class="kw-cell"><span class="kw-text">${esc(r.keyword)}</span>${r.question && state.tab !== "questions" ? '<span class="q-tag">Q</span>' : ""}${r.variants?.length ? `<span class="var-tag" title="Also searched as: ${esc(r.variants.join(", "))}">+${r.variants.length}</span>` : ""}
         <span class="kw-tools"><button class="mini" data-copy="${esc(r.keyword)}" title="Copy">${icon.copy}</button><a class="mini" href="${googleUrl(r.keyword, meta)}" target="_blank" rel="noopener" title="Open Google results">${icon.ext}</a></span></div>`;
     case "intent": return r.intent ? `<span class="intent" style="--c:${INTENTS[r.intent]?.c || "var(--text-3)"}">${INTENTS[r.intent]?.label || esc(r.intent)}</span>` : '<span class="muted">—</span>';
     case "volume": return r.volume == null ? '<span class="muted">—</span>' :
       `<span class="vol"><span class="num">${fmt.format(r.volume)}</span><span class="vb"><i style="width:${Math.max(3, Math.sqrt(r.volume / maxVol) * 100)}%"></i></span></span>`;
-    case "kd": return r.kd == null ? '<span class="muted">—</span>' : `<span class="kd">${ring(r.kd, { est: r.kd_source === "serp" })}<small>${r.difficulty}</small></span>`;
+    case "kd": return r.kd == null
+      ? (state.config.sources.serp_kd ? `<button class="score-btn" data-score="${esc(r.keyword)}" title="Score competition for this keyword (1 Serper search)">Score</button>` : '<span class="muted">—</span>')
+      : `<span class="kd">${ring(r.kd, { est: r.kd_source === "serp" })}<small>${r.difficulty}</small></span>`;
     case "cpc": return r.cpc == null ? '<span class="muted">—</span>' : `<span class="num">$${r.cpc.toFixed(2)}</span>`;
     case "opportunity": return r.opportunity == null ? '<span class="muted">—</span>' : `<span class="num">${fmt.format(Math.round(r.opportunity))}</span>`;
     case "trend": return spark(r.trend);
@@ -820,6 +863,8 @@ $("#body").addEventListener("click", (e) => {
   }
   const cp = t.closest("[data-copy]");
   if (cp) return copy(cp.dataset.copy, `Copied “${cp.dataset.copy}”`);
+  const sc = t.closest("[data-score]");
+  if (sc) return scoreKeywords([sc.dataset.score]);
   const cl = t.closest("[data-cluster]");
   if (cl) return filterCluster(cl.dataset.cluster);
   if (t.closest("[data-more]")) { state.shown += PAGE; return renderBody(); }
@@ -845,17 +890,39 @@ $("#body").addEventListener("change", (e) => {
 function renderSelection() {
   const n = state.selected.size, el = $("#selbar");
   el.hidden = !n || $("#view-run").hidden;
-  if (n) el.innerHTML = `<span class="n">${fmt.format(n)} selected</span><button data-act="track">${icon.track} Track rankings</button><button data-act="copy">Copy</button><button data-act="csv">Export CSV</button><button data-act="clear">Clear</button>`;
+  const unscored = state.run.rows.filter((r) => state.selected.has(r.keyword) && r.kd == null).length;
+  if (n) el.innerHTML = `<span class="n">${fmt.format(n)} selected</span>${unscored && state.config.sources.serp_kd ? `<button data-act="score">Score competition (${unscored})</button>` : ""}<button data-act="track">${icon.track} Track rankings</button><button data-act="copy">Copy</button><button data-act="csv">Export CSV</button><button data-act="clear">Clear</button>`;
 }
 $("#selbar").addEventListener("click", (e) => {
   const a = e.target.closest("[data-act]")?.dataset.act;
   if (!a || !state.run) return;
   const rows = state.run.rows.filter((r) => state.selected.has(r.keyword));
   if (a === "track") return trackFromResearch(rows.map((r) => r.keyword), state.run.meta);
+  if (a === "score") return scoreKeywords(rows.filter((r) => r.kd == null).map((r) => r.keyword));
   if (a === "copy") copy(rows.map((r) => r.keyword).join("\n"), `Copied ${rows.length} keywords`);
   if (a === "csv") downloadCsv(rows, "selected");
   if (a === "clear") { state.selected.clear(); renderBody(); }
 });
+
+/* Competition (KD) on demand for chosen keywords: 1 Serper search each, shared cache, saved to the search. */
+async function scoreKeywords(keywords) {
+  if (!keywords.length) return;
+  const run = state.run;
+  toast(`Scoring ${keywords.length} keyword${keywords.length > 1 ? "s" : ""}…`);
+  try {
+    const r = await api(`/api/runs/${encodeURIComponent(run.meta.id)}/kd`, { method: "POST", body: JSON.stringify({ keywords }) });
+    const byKw = new Map(r.rows.map((x) => [x.keyword, x]));
+    run.rows = run.rows.map((x) => byKw.has(x.keyword) ? { ...x, ...byKw.get(x.keyword), difficulty: kdLabel(byKw.get(x.keyword).kd) } : x);
+    Object.assign(run.meta, r.meta);
+    const ok = r.rows.filter((x) => x.kd != null).length;
+    toast(r.error && !ok ? r.error : `Scored ${ok} of ${keywords.length} · ${r.searches} new Serper search${r.searches === 1 ? "" : "es"}`);
+    if (state.run === run) {
+      renderKpis(); renderCharts(); renderBody();
+      if (state.drawerKw && byKw.has(state.drawerKw)) openDrawer(state.drawerKw);
+    }
+    state.config.serper = (await api("/api/config")).serper; renderSources();
+  } catch (e) { toast(e.message); }
+}
 
 /* ================================================================ drawer */
 function openDrawer(kw) {
@@ -872,12 +939,16 @@ function openDrawer(kw) {
     <div class="dr-body">
       <div class="dr-stats">
         ${stat("Monthly volume", r.volume == null ? "—" : fmt.format(r.volume))}
-        ${stat("Difficulty", r.kd == null ? "—" : `${ring(r.kd, { est: r.kd_source === "serp" })} ${r.difficulty}<small>${r.kd_source === "serp" ? "est." : ""}</small>`)}
+        ${stat("Competition", r.kd == null
+          ? (state.config.sources.serp_kd ? `<button class="btn btn-sm" data-dscore="${esc(r.keyword)}">Score it · 1 search</button>` : "—")
+          : `${ring(r.kd, { est: r.kd_source === "serp" })} ${r.difficulty}`)}
         ${stat("Cost per click", r.cpc == null ? "—" : `$${r.cpc.toFixed(2)}`)}
         ${stat("Intent", r.intent ? `<span class="intent" style="--c:${INTENTS[r.intent]?.c};font-size:15px">${INTENTS[r.intent]?.label || esc(r.intent)}</span>` : "—")}
         ${stat("Ad competition", r.competition ? esc(String(r.competition).toLowerCase()).replace(/^./, (c) => c.toUpperCase()) : "—")}
         ${stat("Opportunity", r.opportunity == null ? "—" : fmt.format(Math.round(r.opportunity)))}
       </div>
+      ${r.kd != null ? `<div class="rk-var">${icon.info}<span>${esc(KD_NOTE)}</span></div>` : ""}
+      ${r.variants?.length ? `<div class="rk-var">${icon.filter}<span>Also searched as: <b>${r.variants.map(esc).join(", ")}</b> (same volume, merged into this row)</span></div>` : ""}
       ${hasTrend ? `<section class="dr-sec"><h4>Search volume by month <span>${labels[0].short} ’${String(labels[0].year).slice(2)} – ${labels[11].short} ’${String(labels[11].year).slice(2)}</span></h4><div class="plot" id="drPlot"></div></section>` : ""}
       ${r.serp_top ? `<section class="dr-sec"><h4>Ranking in Google now <span>top sites</span></h4><ul class="serp-list">${r.serp_top.map((d, i) => `<li><span class="pos">${i + 1}</span><img src="${favicon(d)}" alt="" onerror="this.style.visibility='hidden'"><span class="d">${esc(d)}</span><a class="mini" href="https://${esc(d)}" target="_blank" rel="noopener" title="Open site">${icon.ext}</a></li>`).join("")}</ul></section>` : ""}
       <section class="dr-sec"><h4>Cluster: ${esc(r.cluster)} <span>${sib.length + 1} keywords</span></h4>
@@ -907,6 +978,8 @@ function closeDrawer() {
 $("#drawerScrim").addEventListener("click", closeDrawer);
 $("#drawer").addEventListener("click", (e) => {
   if (e.target.closest("[data-close]")) return closeDrawer();
+  const ds = e.target.closest("[data-dscore]");
+  if (ds) { ds.disabled = true; ds.textContent = "Scoring…"; return scoreKeywords([ds.dataset.dscore]); }
   const o = e.target.closest("[data-open]");
   if (o) return openDrawer(o.dataset.open);
   const c = e.target.closest("[data-copy]");
@@ -943,16 +1016,19 @@ $("#delBtn").addEventListener("click", async () => {
 });
 
 /* ================================================================ rank tracker */
-const RK_BUCKETS = [ // ordinal blue ramp (validated), "not ranking" neutral
-  { key: "top3", label: "Top 3", c: "var(--rk-1)" },
-  { key: "top10", label: "4–10", c: "var(--rk-2)" },
-  { key: "top30", label: "11–30", c: "var(--rk-3)" },
-  { key: "top100", label: "31–100", c: "var(--rk-4)" },
+const RK_BUCKETS = [ // same groups as Ahrefs; ordinal blue ramp (validated), "not ranking" neutral
+  { key: "top3", label: "#1–3", c: "var(--rk-1)" },
+  { key: "top10", label: "#4–10", c: "var(--rk-2)" },
+  { key: "top20", label: "#11–20", c: "var(--rk-3)" },
+  { key: "top100", label: "#21+", c: "var(--rk-4)" },
   { key: "none", label: "Not ranking", c: "var(--rk-none)" },
 ];
 const rk = { projects: null, p: null, sort: { key: "position", dir: "asc" }, f: { q: "", bucket: null, move: null }, shown: PAGE, sel: new Set(), checking: false };
 const weekLabel = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-const bucketOf = (p) => p == null ? "none" : p <= 3 ? "top3" : p <= 10 ? "top10" : p <= 30 ? "top30" : "top100";
+const bucketOf = (p) => p == null ? "none" : p <= 3 ? "top3" : p <= 10 ? "top10" : p <= 20 ? "top20" : "top100";
+// A keyword that was never checked (or whose check failed) is NOT "not ranking": keep them apart everywhere.
+const kwBucket = (k) => !k.checked_on ? "unchecked" : bucketOf(k.position);
+const creditsPerKw = (depth) => 3 + Math.max(0, depth / 10 - 1); // page 1 sampled 3x, deeper pages once
 const pathOf = (u) => { try { const x = new URL(u); return (x.pathname + x.search) || "/"; } catch { return u || ""; } };
 
 function moveOf(k) {
@@ -1023,7 +1099,7 @@ function rankHome() {
         <div><span>Top 10</span><b>${s ? s.top10 : "—"}</b>${s && pv ? kpiDelta(s.top10, pv.top10) : ""}</div>
       </div>
       <div class="r-spark">${vis.length > 1 ? spark(vis, 300, 36).replace('width="300" height="36"', 'preserveAspectRatio="none"') : ""}</div>
-      <div class="r-stats"><span><b>${fmt.format(p.keywords)}</b> keywords</span><span>${p.last_checked ? "checked " + ago(p.last_checked) : "not checked yet"}</span></div>
+      <div class="r-stats"><span><b>${fmt.format(p.keywords)}</b> keywords${p.unchecked ? ` · ${p.unchecked} not checked` : ""}</span>${p.site?.length ? `<span>DR <b>${p.site.at(-1).dr ?? "—"}</b></span>` : ""}<span>${p.last_checked ? "checked " + ago(p.last_checked) : "not checked yet"}</span></div>
     </a>`;
   }).join("")}</div>`;
 }
@@ -1041,29 +1117,33 @@ function rankNewForm(pre) {
         <label class="field"><span>Country</span><span class="select"><select name="country">${state.config.countries.map((c) => `<option value="${c.code}" ${c.code === (pre.country || "in") ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></span></label>
         <label class="field"><span>Language</span><span class="select"><select name="lang">${state.config.languages.map((l) => `<option value="${l.code}" ${l.code === (pre.lang || "en") ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select></span></label>
         <label class="field"><span>City <em>optional</em></span><input class="input" name="location" placeholder="e.g. Mumbai, Maharashtra, India"></label>
-        <div class="field"><span>Track positions</span><div class="segmented" id="rkDepth">${[10, 30, 50, 100].map((d) => `<button type="button" data-v="${d}" class="${d === 30 ? "on" : ""}">Top ${d}</button>`).join("")}</div></div>
+        <div class="field"><span>Track positions</span><div class="segmented" id="rkDepth">${[10, 20, 30, 50, 100].map((d) => `<button type="button" data-v="${d}" class="${d === 30 ? "on" : ""}">Top ${d}</button>`).join("")}</div></div>
+        <div class="field"><span>Device</span><div class="segmented" id="rkDevice"><button type="button" data-v="desktop" class="on">Desktop</button><button type="button" data-v="mobile">Mobile</button></div></div>
         <label class="field span2"><span>Competitors <em>optional, up to 5, comma-separated</em></span><input class="input" name="competitors" placeholder="competitor-one.com, competitor-two.in"></label>
         <label class="field span2"><span>Keywords <em>one per line</em> <b id="rkKwCount"></b></span><textarea class="input" name="keywords" rows="9" placeholder="corporate gifting&#10;diwali gifts for employees&#10;…">${esc(kws)}</textarea></label>
       </div>
       <div class="form-foot"><div class="cost" id="rkCost"></div><button class="btn btn-ink btn-lg" type="submit" id="rkCreate">Create & run first check</button></div>
     </form>`;
   const form = $("#rkForm");
-  let depth = 30;
+  let depth = 30, device = "desktop";
   const upd = () => {
     const n = form.keywords.value.split("\n").map((s) => s.trim()).filter(Boolean).length;
-    const comps = form.competitors.value.split(/[,\s]+/).filter(Boolean).length;
     $("#rkKwCount").textContent = n ? `· ${n}` : "";
-    const min = n * 3, max = n * (3 + depth / 10 - 1); // page 1 sampled 3x (median), deeper pages once
+    const min = n * 3, max = n * creditsPerKw(depth);
+    const bal = state.config.serper?.balance;
     $("#rkCost").innerHTML = !n
       ? `<span class="dot"></span><span>Add keywords to see how many Serper searches each weekly check uses</span>`
-      : `<span class="dot on"></span><span>Each weekly check uses <b>${fmt.format(min)}–${fmt.format(max)}</b> Serper searches (page 1 is checked 3× for accuracy) · at most <b>${fmt.format(Math.round(max * 4.3))}</b> a month</span>`;
+      : `<span class="dot ${bal != null && bal < max ? "warn" : "on"}"></span><span>Each weekly check uses <b>${fmt.format(min)}–${fmt.format(max)}</b> Serper searches: 3 per keyword ranking on page 1, up to ${creditsPerKw(depth)} for one not in the top ${depth}.
+         ${depth >= 50 ? " Top 30 is usually enough and much cheaper." : ""}${bal != null ? ` · <b>${fmt.format(bal)}</b> left` : ""}</span>`;
   };
-  $("#rkDepth").addEventListener("click", (e) => {
+  const seg = (id, set) => $("#" + id).addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
-    depth = +b.dataset.v;
-    for (const x of $("#rkDepth").children) x.classList.toggle("on", x === b);
+    set(b.dataset.v);
+    for (const x of $("#" + id).children) x.classList.toggle("on", x === b);
     upd();
   });
+  seg("rkDepth", (v) => (depth = +v));
+  seg("rkDevice", (v) => (device = v));
   form.addEventListener("input", upd);
   upd();
   form.addEventListener("submit", async (e) => {
@@ -1072,11 +1152,12 @@ function rankNewForm(pre) {
     try {
       const r = await api("/api/rank/projects", { method: "POST", body: JSON.stringify({
         name: form.name.value, domain: form.domain.value, country: form.country.value, lang: form.lang.value,
-        location: form.location.value, depth, competitors: form.competitors.value.split(/[,\s]+/).filter(Boolean),
+        location: form.location.value, depth, device, competitors: form.competitors.value.split(/[,\s]+/).filter(Boolean),
         keywords: form.keywords.value.split("\n"),
       }) });
       rk.projects = null;
       location.hash = "#/rank/" + encodeURIComponent(r.id);
+      api(`/api/rank/projects/${encodeURIComponent(r.id)}/site`, { method: "POST" }).catch(() => {}); // DR, referring domains
       setTimeout(() => runCheck(r.id), 400);
     } catch (err) { toast(err.message); btn.disabled = false; btn.textContent = "Create & run first check"; }
   });
@@ -1095,32 +1176,56 @@ async function rankProject(pid, keepState) {
   renderProject();
 }
 
+function rkErrorBanner(err) {
+  if (!err) return "";
+  if (/credit/i.test(err)) return `<div class="banner warn">${icon.warn}<div><b>Serper credits ran out</b>, so some keywords weren't checked. Top up at <a href="https://serper.dev" target="_blank" rel="noopener"><b>serper.dev</b></a>, then click <b>Check now</b>; it picks up only the unchecked keywords.</div></div>`;
+  if (/429|rate/i.test(err)) return `<div class="banner warn">${icon.warn}<div><b>Google search provider was busy</b> during the last check, so some keywords weren't checked. Click <b>Check now</b> to finish them; checks are now paced to avoid this.</div></div>`;
+  return `<div class="banner warn">${icon.warn}<div><b>Last check had errors.</b> ${esc(err)}</div></div>`;
+}
+
 function renderProject() {
   const p = rk.p, tl = p.timeline || [], s = tl.at(-1), pv = tl.at(-2);
   const country = (state.config.countries.find((c) => c.code === p.country) || {}).name || p.country;
   const moves = p.keywords.map(moveOf).filter(Boolean);
   const up = moves.filter((m) => m.kind === "up" || m.kind === "new").length, down = moves.filter((m) => m.kind === "down" || m.kind === "lost").length;
+  const site = p.site || [], sNow = site.at(-1), sPrev = site.length > 1 ? site.at(-2) : null;
+  const unchecked = p.keywords.filter((k) => !k.checked_on).length;
+  const uncheckedCost = unchecked * 3 + "–" + unchecked * creditsPerKw(p.depth);
+  const bal = state.config.serper?.balance;
+  const bucketRows = RK_BUCKETS.slice(0, 4).map((b) => {
+    const n = s ? s.dist[b.key] || 0 : 0, d = s && pv ? n - (pv.dist[b.key] || 0) : 0;
+    return `<div class="bk-row"><span class="bk" style="--c:${b.c}">${b.label}</span><b>${s ? n : "—"}</b>${d ? `<span class="dl ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : "−"}${Math.abs(d)}</span>` : "<span></span>"}</div>`;
+  }).join("");
   $("#rankRoot").innerHTML = `
     <header class="run-head">
       <div class="run-title">
-        <div class="crumbs"><a class="tag" href="#/rank">← Rank tracker</a><span class="tag"><span class="cc">${esc(p.country)}</span>${esc(p.location || country)}</span><span class="tag">Top ${p.depth} · weekly</span>
-          <span>${p.last_checked ? "Last checked " + ago(p.last_checked) : "Not checked yet"}</span></div>
+        <div class="crumbs"><a class="tag" href="#/rank">← Rank tracker</a><span class="tag"><span class="cc">${esc(p.country)}</span>${esc(p.location || country)}</span>
+          <span class="tag">Top ${p.depth} · ${p.device === "mobile" ? "mobile" : "desktop"} · weekly</span>
+          <span>${p.last_checked ? "Last checked " + ago(p.last_checked) : "Not checked yet"}${p.last_credits ? ` · used ${fmt.format(p.last_credits)} searches` : ""}</span></div>
         <h1 class="rk-title"><img src="${favicon(p.domain)}" alt="" onerror="this.style.visibility='hidden'">${esc(p.domain)}</h1>
         ${p.name && p.name !== p.domain ? `<div class="seed-list"><span>${esc(p.name)}</span></div>` : ""}
       </div>
       <div class="run-actions">
         <button class="btn" id="rkAdd">${icon.plus} Add keywords</button>
+        <button class="btn" id="rkSet" title="Depth, device, competitors">Settings</button>
         <button class="btn btn-ink" id="rkCheck" ${rk.checking ? "disabled" : ""}>${rk.checking ? "Checking…" : "Check now"}</button>
         <button class="icon-btn bordered danger" id="rkDel" title="Delete project" aria-label="Delete project"><svg viewBox="0 0 20 20" width="15" height="15"><path d="M4 6h12M8 6V4.5h4V6m-6 0l.8 9.5h6.4L14 6" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>
     </header>
-    ${p.last_error ? `<div class="banner warn">${icon.warn}<div><b>Last check had errors.</b> ${esc(p.last_error)}</div></div>` : ""}
-    ${!s ? `<div class="banner info">${icon.info}<div><b>No positions yet.</b> Click <b>Check now</b> to run the first check. After that, positions refresh automatically every week.</div></div>` : ""}
-    <div class="kpis">
-      <div class="card kpi"><div class="k">Visibility</div><div class="v">${s ? s.visibility + "%" : "—"}${s && pv ? kpiDelta(s.visibility, pv.visibility, { digits: 1, suffix: " pts" }) : ""}</div><div class="s">Share of the clicks these keywords could send you</div></div>
-      <div class="card kpi"><div class="k">Average position</div><div class="v">${s && s.avg != null ? s.avg : "—"}${s && pv ? kpiDelta(s.avg, pv.avg, { lowerBetter: true, digits: 1 }) : ""}</div><div class="s">${s ? `Across <b>${s.ranked}</b> of ${s.total} keywords ranking in the top ${p.depth}` : "—"}</div></div>
-      <div class="card kpi"><div class="k">In the top 10</div><div class="v">${s ? s.top10 : "—"}<small>${s ? " / " + s.total : ""}</small>${s && pv ? kpiDelta(s.top10, pv.top10) : ""}</div><div class="s">${s ? `<b>${s.top3}</b> in the top 3 · est. <b>${fmtC.format(s.traffic)}</b> visits/mo` : "—"}</div></div>
-      <div class="card kpi"><div class="k">Since last check</div><div class="v rk-moves"><span class="dl up">▲ ${up}</span><span class="dl down">▼ ${down}</span></div><div class="s">${pv ? "Keywords that moved up or down (incl. new and lost)" : "Movement shows after the second weekly check"}</div></div>
+    ${unchecked ? `<div class="banner ${bal != null && bal < unchecked * 3 ? "warn" : "info"}">${icon.info}<div><b>${unchecked} of ${p.keywords.length} keywords haven't been checked yet</b> and are not counted below. Checking them uses about ${uncheckedCost} Serper searches${bal != null ? ` (${fmt.format(bal)} left)` : ""}.</div><button class="btn btn-sm" data-rk-checkall>Check them now</button></div>` : ""}
+    ${rkErrorBanner(unchecked ? p.last_error : null)}
+    <div class="kpis rk-kpis">
+      <div class="card kpi"><div class="k">Domain Rating <span class="kpi-src" title="Ahrefs DR, refreshed weekly">Ahrefs</span></div>
+        <div class="v">${sNow?.dr ?? "—"}${sNow && sPrev && sNow.dr != null && sPrev.dr != null ? kpiDelta(sNow.dr, sPrev.dr) : ""}</div>
+        <div class="s">${sNow ? `Updated ${weekLabel(sNow.d)} · ` : ""}<button class="link-btn inline" data-rk-site>${sNow ? "Refresh" : "Fetch from Ahrefs"}</button></div></div>
+      <div class="card kpi"><div class="k">Referring domains <span class="kpi-src">Ahrefs</span></div>
+        <div class="v">${sNow?.ref_domains != null ? fmt.format(sNow.ref_domains) : "—"}${sNow && sPrev && sNow.ref_domains != null && sPrev.ref_domains != null ? kpiDelta(sNow.ref_domains, sPrev.ref_domains) : ""}</div>
+        <div class="s">${sNow?.backlinks != null ? `<b>${fmt.format(sNow.backlinks)}</b> backlinks` : "Sites linking to you"}</div></div>
+      <div class="card kpi"><div class="k">Visibility</div><div class="v">${s ? s.visibility + "%" : "—"}${s && pv ? kpiDelta(s.visibility, pv.visibility, { digits: 1, suffix: " pts" }) : ""}</div>
+        <div class="s">${s ? `Est. <b>${fmtC.format(s.traffic)}</b> visits/mo from tracked keywords · avg position <b>${s.avg ?? "—"}</b>` : "Share of the clicks these keywords could send you"}</div></div>
+      <div class="card kpi"><div class="k">Tracked keywords</div>
+        <div class="v">${p.keywords.length}<span class="rk-moves">${pv ? `<span class="dl up">▲${up}</span><span class="dl down">▼${down}</span>` : ""}</span></div>
+        <div class="bk-rows">${bucketRows}${unchecked ? `<div class="bk-row"><span class="bk muted">Not checked</span><b>${unchecked}</b><span></span></div>` : ""}</div></div>
     </div>
     <div class="charts">
       <section class="card chart-card"><div class="c-head"><div><h3>Visibility over time</h3><p>Weekly · share of possible clicks</p></div><div class="c-note">This week<b>${s ? s.visibility + "%" : "—"}</b></div></div><div class="plot" id="rkVis"></div></section>
@@ -1140,6 +1245,14 @@ function renderProject() {
     </section>`;
   $("#rkCheck").onclick = () => runCheck(p.id);
   $("#rkAdd").onclick = () => addKeywordsModal(p);
+  $("#rkSet").onclick = () => settingsModal(p);
+  $("[data-rk-checkall]")?.addEventListener("click", () => runCheck(p.id));
+  $("[data-rk-site]")?.addEventListener("click", async (e) => {
+    e.target.disabled = true; e.target.textContent = "Fetching…";
+    try { await api(`/api/rank/projects/${encodeURIComponent(p.id)}/site`, { method: "POST" }); toast("Authority data updated"); }
+    catch (err) { toast(err.message); }
+    rankProject(p.id, true);
+  });
   $("#rkDel").onclick = async () => {
     if (!confirm(`Delete the project for ${p.domain}? Its keywords and position history are deleted too.`)) return;
     await api("/api/rank/projects/" + encodeURIComponent(p.id), { method: "DELETE" });
@@ -1230,9 +1343,10 @@ function drawStacked(el, tl) {
 
 function renderRkFilters() {
   const ks = rk.p.keywords, counts = {};
-  for (const k of ks) { const b = bucketOf(k.position); counts[b] = (counts[b] || 0) + 1; }
+  for (const k of ks) { const b = kwBucket(k); counts[b] = (counts[b] || 0) + 1; }
   const chip = (attr, v, label, on, c) => `<button class="f-chip ${on ? "on" : ""}" ${attr}="${v}">${c ? `<span class="sw" style="--c:${c}"></span>` : ""}${label}</button>`;
-  $("#rkFilters").innerHTML = `<div class="chip-group">${RK_BUCKETS.map((b) => chip("data-bk", b.key, `${b.label} <span class="muted">${counts[b.key] || 0}</span>`, rk.f.bucket === b.key, b.c)).join("")}</div>
+  $("#rkFilters").innerHTML = `<div class="chip-group">${RK_BUCKETS.map((b) => chip("data-bk", b.key, `${b.label} <span class="muted">${counts[b.key] || 0}</span>`, rk.f.bucket === b.key, b.c)).join("")}
+    ${counts.unchecked ? chip("data-bk", "unchecked", `Not checked <span class="muted">${counts.unchecked}</span>`, rk.f.bucket === "unchecked") : ""}</div>
     <span class="tb-sep"></span><div class="chip-group">${chip("data-mv", "up", "▲ Improved", rk.f.move === "up")}${chip("data-mv", "down", "▼ Declined", rk.f.move === "down")}</div>
     ${rk.f.bucket || rk.f.move || rk.f.q ? '<button class="link-btn" data-reset>Reset</button>' : ""}`;
 }
@@ -1241,7 +1355,7 @@ function rkFiltered() {
   const f = rk.f;
   return rk.p.keywords.filter((k) => {
     if (f.q && !k.keyword.includes(f.q)) return false;
-    if (f.bucket && bucketOf(k.position) !== f.bucket) return false;
+    if (f.bucket && kwBucket(k) !== f.bucket) return false;
     if (f.move) { const m = moveOf(k); if (!m) return false; if (f.move === "up" && !["up", "new"].includes(m.kind)) return false; if (f.move === "down" && !["down", "lost"].includes(m.kind)) return false; }
     return true;
   });
@@ -1293,7 +1407,7 @@ function renderRkTable() {
     <tr data-rk="${k.id}" class="${rk.sel.has(k.id) ? "sel" : ""}">
       <td class="cb"><input type="checkbox" data-rsel="${k.id}" ${rk.sel.has(k.id) ? "checked" : ""} aria-label="Select ${esc(k.keyword)}"></td>
       <td class="kw"><span class="kw-text">${esc(k.keyword)}</span></td>
-      <td class="r"><span class="pos ${bucketOf(k.position)}">${k.position ?? (k.checked_on ? `>${p.depth}` : "—")}</span></td>
+      <td class="r">${k.checked_on ? `<span class="pos ${bucketOf(k.position)}" ${k.position == null ? `title="Not in the top ${p.depth}"` : ""}>${k.position ?? `>${p.depth}`}</span>` : '<span class="unchecked" title="Not checked yet, or the last check failed. Check now retries it.">Not checked</span>'}</td>
       <td class="c">${deltaChip(moveOf(k))}</td>
       <td class="r num">${k.best ?? "—"}</td>
       <td class="r num">${k.volume != null ? fmt.format(k.volume) : "—"}</td>
@@ -1330,24 +1444,45 @@ $("#rankRoot").addEventListener("change", (e) => {
   if (t.dataset.rsel) { t.checked ? rk.sel.add(+t.dataset.rsel) : rk.sel.delete(+t.dataset.rsel); t.closest("tr").classList.toggle("sel", t.checked); renderRkSelection(); }
 });
 
+/* Check every keyword not yet checked today. Each server call works for up to ~3 minutes; failed keywords
+   stay due, so the loop keeps going while calls make progress, and stops with a clear reason otherwise. */
 async function runCheck(pid) {
   if (rk.checking) return;
   rk.checking = true;
   if (rk.p && rk.p.id === pid) { const b = $("#rkCheck"); if (b) { b.disabled = true; b.textContent = "Checking…"; } }
   toast("Checking positions on Google…");
-  let total = 0, credits = 0, err = null;
+  let total = 0, credits = 0, last = null;
   try {
-    for (let i = 0; i < 20; i++) {
-      const r = await api(`/api/rank/projects/${encodeURIComponent(pid)}/check`, { method: "POST" });
-      total += r.checked; credits += r.credits; err = r.error || err;
-      if (!r.remaining || !r.checked) break;
-      toast(`Checked ${total} keywords… ${r.remaining} to go`);
+    for (let i = 0; i < 30; i++) {
+      last = await api(`/api/rank/projects/${encodeURIComponent(pid)}/check`, { method: "POST" });
+      total += last.checked; credits += last.credits;
+      if (last.fatal || !last.remaining || !last.checked) break;
+      toast(`Checked ${total} keywords · ${last.remaining} to go…`);
     }
-    toast(total ? `Checked ${total} keywords · ${credits} Serper searches` : "Everything was already checked today");
+    if (last?.fatal) toast(last.fatal);
+    else if (!total && !last?.remaining) toast("All keywords are already checked today");
+    else if (last?.remaining) toast(`Checked ${total} keywords · ${last.remaining} still unchecked: ${last.error || "click Check now again"}`);
+    else toast(`Checked ${total} keywords · ${fmt.format(credits)} Serper searches`);
   } catch (e) { toast(e.message); }
   rk.checking = false;
   rk.projects = null;
+  try { state.config.serper = (await api("/api/config")).serper; renderSources(); } catch {}
   if (activeRoute() === `rank/${pid}`) rankProject(pid, true);
+}
+
+function settingsModal(p) {
+  openModal(`<h3>Project settings</h3><p class="m-sub">${esc(p.domain)} · changes apply from the next check.</p>
+    <div class="m-fields">
+      <label class="field"><span>Track positions</span><span class="select"><select id="msDepth">${[10, 20, 30, 50, 100].map((d) => `<option value="${d}" ${d === p.depth ? "selected" : ""}>Top ${d} · up to ${creditsPerKw(d)} searches/keyword</option>`).join("")}</select></span></label>
+      <label class="field"><span>Device</span><span class="select"><select id="msDevice"><option value="desktop">Desktop</option><option value="mobile" ${p.device === "mobile" ? "selected" : ""}>Mobile</option></select></span></label>
+      <label class="field"><span>Competitors <em>up to 5, comma-separated</em></span><input class="input" id="msComp" value="${esc((p.competitors || []).join(", "))}"></label>
+    </div>
+    <div class="m-foot"><button class="btn" data-mclose>Cancel</button><button class="btn btn-ink" id="msSave">Save</button></div>`);
+  $("#msSave").onclick = async () => {
+    await api(`/api/rank/projects/${encodeURIComponent(p.id)}`, { method: "PATCH", body: JSON.stringify({
+      depth: +$("#msDepth").value, device: $("#msDevice").value, competitors: $("#msComp").value.split(/[,\s]+/).filter(Boolean) }) });
+    closeModal(); toast("Settings saved"); rankProject(p.id, true);
+  };
 }
 const activeRoute = () => decodeURIComponent(location.hash.replace(/^#\//, ""));
 
@@ -1361,7 +1496,7 @@ function openRankDrawer(kid) {
       <button class="icon-btn" data-close aria-label="Close">${icon.close}</button></div>
     <div class="dr-body">
       <div class="dr-stats">
-        ${stat("Position", `<span class="pos ${bucketOf(k.position)}">${k.position ?? (k.checked_on ? ">" + p.depth : "—")}</span> ${deltaChip(moveOf(k))}`)}
+        ${stat("Position", k.checked_on ? `<span class="pos ${bucketOf(k.position)}">${k.position ?? ">" + p.depth}</span> ${deltaChip(moveOf(k))}` : '<span class="unchecked">Not checked yet</span>')}
         ${stat("Best position", k.best ?? "—")}
         ${stat("Monthly volume", k.volume != null ? fmt.format(k.volume) : "—")}
         ${stat("Est. visits / mo", k.volume != null && k.position ? fmt.format(Math.round(k.volume * ({ 1: .317, 2: .247, 3: .187, 4: .136, 5: .095, 6: .062, 7: .042, 8: .031, 9: .03, 10: .025 }[k.position] || (k.position <= 20 ? .01 : .005)))) : "—")}
@@ -1489,7 +1624,9 @@ async function trackFromResearch(keywords, meta) {
   if (!backend.paid) { paidBtn.disabled = true; paidBtn.title = backend.error || "Add Apify or DataForSEO keys to .env"; }
   else paidBtn.textContent = backend.kind === "dataforseo" ? "+ DataForSEO" : "+ Apify ideas";
   renderSources();
-  setMode("free");
+  $("#exclude").value = (state.config.noise_words || []).join(", "); // default; a saved list overrides it
+  const prefs = loadPrefs(); // last country, language and options (before setMode, which saves)
+  setMode(prefs.mode === "paid" && backend.paid ? "paid" : "free");
   $("#goBtn").disabled = false;
   $(".ver").innerHTML = state.config.auth
     ? `<a href="/logout" class="signout">Sign out</a>`

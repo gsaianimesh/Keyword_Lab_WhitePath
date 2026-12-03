@@ -23,9 +23,11 @@ import webbrowser
 import requests
 from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
 
+import kd
 import kw
 import rank
-from store import get_store, setting
+import serper
+from store import PgSerpCache, get_store, setting
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 APP_PASSWORD = setting("APP_PASSWORD")
@@ -37,7 +39,10 @@ AUTH_TOKEN = hashlib.sha256(f"auth|{APP_PASSWORD}".encode()).hexdigest()  # chan
 
 
 def store():
-    return get_store(kw.OUT_DIR, kw.CACHE_DIR / "jobs")
+    st = get_store(kw.OUT_DIR, kw.CACHE_DIR / "jobs")
+    if kd.SHARED_CACHE is None and hasattr(st, "_conn"):
+        kd.SHARED_CACHE = PgSerpCache(st)  # same keyword -> same difficulty in every search
+    return st
 
 
 # ---------------------------------------------------------------- password gate
@@ -119,6 +124,8 @@ def config():
     return jsonify({
         "backend": backend,
         "sources": kw.sources(),
+        "serper": serper.balance(kw.load_env().get("SERPER_API_KEY")),
+        "noise_words": kw.NOISE_WORDS,
         "storage": store().kind,
         "auth": bool(APP_PASSWORD),
         "countries": [{"code": c, "name": n} for c, (_, n) in sorted(kw.COUNTRIES.items(), key=lambda x: x[1][1])],
@@ -143,7 +150,9 @@ def start_research():
                            limit=int(b.get("limit", 200)), depth=int(b.get("depth", 1)),
                            min_volume=int(b.get("min_volume", 0)), use_autocomplete=bool(b.get("autocomplete", True)),
                            free=bool(b.get("free")), use_cache=not b.get("no_cache"), serp_kd=bool(b.get("serp_kd", True)),
-                           kd_limit=int(b.get("kd_limit", 50)), deep=bool(b.get("deep", True)))
+                           kd_limit=int(b.get("kd_limit", 50)), deep=bool(b.get("deep", True)),
+                           strict=bool(b.get("strict", True)),
+                           exclude=b.get("exclude") if isinstance(b.get("exclude"), list) else None)
     except (ValueError, RuntimeError) as e:
         return jsonify({"error": str(e)}), 400
     job = {"id": uuid.uuid4().hex[:12], "seeds": state["params"]["seeds"], "status": "running", "log": [],
@@ -288,10 +297,11 @@ def rank_create():
         return jsonify({"error": str(e)}), 400
     depth = int(b.get("depth") or 30)
     depth = depth if depth in (10, 20, 30, 50, 100) else 30
+    device = "mobile" if b.get("device") == "mobile" else "desktop"
     keywords = _keyword_list(b.get("keywords"))
     with rank_db()() as c:
         pid = rank.create_project(c, (b.get("name") or "").strip()[:80], domain, comps, country, lang,
-                                  (b.get("location") or "").strip()[:120], depth)
+                                  (b.get("location") or "").strip()[:120], depth, device)
         added = rank.add_keywords(c, pid, keywords, _volumes(keywords, country, lang))
     return jsonify({"id": pid, "added": added})
 
@@ -317,6 +327,8 @@ def rank_update(pid):
         f["location"] = (b["location"] or "").strip()[:120] or None
     if "depth" in b and int(b["depth"]) in (10, 20, 30, 50, 100):
         f["depth"] = int(b["depth"])
+    if b.get("device") in ("desktop", "mobile"):
+        f["device"] = b["device"]
     with rank_db()() as c:
         rank.update_project(c, pid, **f)
     return jsonify({"ok": True})
@@ -356,6 +368,44 @@ def rank_check(pid):
     return jsonify(rank.run_checks(rank_db(), key, pid=pid, mode="today", budget_s=200))
 
 
+@app.post("/api/rank/projects/<pid>/site")
+def rank_site(pid):
+    """Refresh Ahrefs DR / referring domains for the project's domain (Apify, ~$0.004)."""
+    token = kw.load_env().get("APIFY_TOKEN")
+    if not token:
+        return jsonify({"error": "APIFY_TOKEN is not set."}), 400
+    with rank_db()() as c:
+        row = c.execute("select domain from rt_projects where id = %s", (pid,)).fetchone()
+    if not row:
+        abort(404)
+    try:
+        m = rank.fetch_site_metrics(row[0], token)
+    except Exception as e:
+        return jsonify({"error": f"Couldn't fetch authority data: {e}"}), 502
+    with rank_db()() as c:
+        rank.save_site_metrics(c, pid, m)
+    return jsonify(m)
+
+
+@app.post("/api/runs/<rid>/kd")
+def run_score_kd(rid):
+    """Score difficulty on demand for chosen keywords of a saved search (1 Serper search each, cached)."""
+    keywords = [k for k in (request.get_json(force=True) or {}).get("keywords", []) if isinstance(k, str)][:300]
+    st = store()
+    r = st.get_run(rid)
+    if not r:
+        abort(404)
+    logs = []
+    try:
+        used, rows = kw.score_keywords(r, keywords, log=logs.append)
+    except (RuntimeError, serper.SerperError) as e:
+        return jsonify({"error": str(e)}), 400
+    st.save_run(r)
+    errs = [l.strip(" !") for l in logs if l.strip().startswith("!")]
+    return jsonify({"searches": used, "rows": rows, "meta": {k: r["meta"][k] for k in ("avg_kd", "median_kd")},
+                    "error": errs[-1] if errs and not any(x.get("kd") is not None for x in rows) else None})
+
+
 @app.get("/api/cron/rank")
 def cron_rank():
     secret = setting("CRON_SECRET")
@@ -364,7 +414,24 @@ def cron_rank():
     key = kw.load_env().get("SERPER_API_KEY")
     if not key:
         return jsonify({"error": "SERPER_API_KEY is not set."}), 400
-    return jsonify(rank.run_checks(rank_db(), key, mode="weekly", budget_s=250))
+    t0 = time.time()
+    res = rank.run_checks(rank_db(), key, mode="weekly", budget_s=220)
+    token = kw.load_env().get("APIFY_TOKEN")
+    res["site_refreshed"] = 0
+    if token:  # weekly Ahrefs DR / referring domains, within what's left of the time budget
+        with rank_db()() as c:
+            due = rank.site_metrics_due(c)
+        for pid, domain in due:
+            if time.time() - t0 > 260:
+                break
+            try:
+                m = rank.fetch_site_metrics(domain, token)
+                with rank_db()() as c:
+                    rank.save_site_metrics(c, pid, m)
+                res["site_refreshed"] += 1
+            except Exception as e:
+                print("site metrics failed:", domain, e)
+    return jsonify(res)
 
 
 if __name__ == "__main__":

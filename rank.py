@@ -18,10 +18,11 @@ from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 import requests
 
 import kd as kdlib
+import serper
 
 # Organic click-through rate by position (industry averages); used for visibility and traffic estimates.
 CTR = {1: .317, 2: .247, 3: .187, 4: .136, 5: .095, 6: .062, 7: .042, 8: .031, 9: .030, 10: .025}
-BUCKETS = [("top3", 1, 3), ("top10", 4, 10), ("top30", 11, 30), ("top100", 31, 100)]
+BUCKETS = [("top3", 1, 3), ("top10", 4, 10), ("top20", 11, 20), ("top100", 21, 100)]  # Ahrefs: #1-3, #4-10, #11-20, #21+
 DUE_AFTER_DAYS = 7  # weekly: the daily cron re-checks a keyword once its last check is 7+ days old
 
 
@@ -52,14 +53,13 @@ def clean_url(u):
 SAMPLES = 3  # page-1 samples per check (Google rotates result variants between requests; we take the median)
 
 
-def _page(keyword, gl, hl, location, page, key):
+def _page(keyword, gl, hl, location, page, key, device="desktop"):
     body = {"q": keyword, "gl": gl, "hl": hl, "num": 10, "page": page}
     if location:
         body["location"] = location
-    r = requests.post("https://google.serper.dev/search", timeout=30,
-                      headers={"X-API-KEY": key, "Content-Type": "application/json"}, json=body)
-    r.raise_for_status()
-    d = r.json()
+    if device == "mobile":
+        body["device"] = "mobile"
+    d = serper.search(key, body)  # paced under Serper's 5 req/s limit, retries 429s
     rows = []
     for i, o in enumerate(d.get("organic") or []):
         link = o.get("link") or ""
@@ -72,14 +72,14 @@ def _first(rows, dom):
     return next((r for r in rows if r["domain"] == dom), None)
 
 
-def check_keyword(keyword, domain, competitors, gl, hl, location, depth, key, samples=SAMPLES):
+def check_keyword(keyword, domain, competitors, gl, hl, location, depth, key, samples=SAMPLES, device="desktop"):
     """Google serves different result variants from request to request (benchmarked: the same query
     alternated #8/#4/#8/#4). So page 1 is sampled `samples` times and each domain gets the median
     position, counted only if it shows up in most samples. Deeper pages are fetched once, only for
     domains not settled on page 1. Credits: `samples` for page 1, +1 per deeper page needed."""
     targets = [domain] + [c for c in competitors if c and c != domain]
     with ThreadPoolExecutor(max_workers=samples) as ex:
-        page1 = list(ex.map(lambda _: _page(keyword, gl, hl, location, 1, key), range(samples)))
+        page1 = list(ex.map(lambda _: _page(keyword, gl, hl, location, 1, key, device), range(samples)))
     credits = sum(c for _, c in page1)
     found, urls, variants = {}, {}, {}
     for t in targets:
@@ -94,7 +94,7 @@ def check_keyword(keyword, domain, competitors, gl, hl, location, depth, key, sa
     pending = [t for t in targets if t not in found]
     page = 2
     while pending and page <= max(1, depth // 10):
-        rows, c = _page(keyword, gl, hl, location, page, key)
+        rows, c = _page(keyword, gl, hl, location, page, key, device)
         credits += c
         for t in list(pending):
             h = _first(rows, t)
@@ -116,16 +116,16 @@ def _id(name):
     return f"{slug}-{uuid.uuid4().hex[:6]}"
 
 
-def create_project(c, name, domain, competitors, country, lang, location, depth):
+def create_project(c, name, domain, competitors, country, lang, location, depth, device="desktop"):
     pid = _id(name or domain)
-    c.execute("""insert into rt_projects (id, name, domain, competitors, country, lang, location, depth)
-                 values (%s, %s, %s, %s::jsonb, %s, %s, %s, %s)""",
-              (pid, name or domain, domain, _json(competitors), country, lang, location or None, depth))
+    c.execute("""insert into rt_projects (id, name, domain, competitors, country, lang, location, depth, device)
+                 values (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s)""",
+              (pid, name or domain, domain, _json(competitors), country, lang, location or None, depth, device))
     return pid
 
 
 def update_project(c, pid, **f):
-    allowed = {"name", "competitors", "location", "depth"}
+    allowed = {"name", "competitors", "location", "depth", "device"}
     sets, vals = [], []
     for k, v in f.items():
         if k in allowed:
@@ -150,7 +150,8 @@ def _json(v):
     return json.dumps(v)
 
 
-_PROJECT_COLS = "id, name, domain, competitors, country, lang, location, depth, created, last_checked, last_error"
+_PROJECT_COLS = ("id, name, domain, competitors, country, lang, location, depth, created, last_checked, last_error, "
+                 "device, last_credits")
 
 
 def _project(row):
@@ -175,9 +176,16 @@ def list_projects(c):
         hist = [(kid, day, pos) for kid, _, day, pos in recs if day]
         tl = timeline(kws, hist, p["depth"])
         p["keywords"] = len(kws)
+        p["unchecked"] = len(set(kws) - {kid for kid, _, _ in hist})
         p["timeline"] = tl
         p["summary"] = tl[-1] if tl else None
         p["previous"] = tl[-2] if len(tl) > 1 else None
+    metrics = {}
+    for pid, day, dr, rd, bl in c.execute("""select project_id, fetched_on, dr, ref_domains, backlinks
+                                             from rt_site_metrics order by fetched_on""").fetchall():
+        metrics.setdefault(pid, []).append({"d": day.isoformat(), "dr": dr, "ref_domains": rd, "backlinks": bl})
+    for p in projects:
+        p["site"] = metrics.get(p["id"], [])[-2:]
     return projects
 
 
@@ -256,6 +264,10 @@ def get_project(c, pid):
         if latest:
             sov.append({"domain": d, "you": d == p["domain"], **aggregate(latest, kws, p["depth"])})
     p["sov"] = sov
+    p["unchecked"] = sum(1 for k in keywords if not k["checked_on"])
+    p["site"] = [{"d": d.isoformat(), "dr": dr, "ref_domains": rd, "backlinks": bl} for d, dr, rd, bl in
+                 c.execute("""select fetched_on, dr, ref_domains, backlinks from rt_site_metrics
+                              where project_id = %s order by fetched_on desc limit 2""", (pid,)).fetchall()][::-1]
     return p
 
 
@@ -276,44 +288,51 @@ def due_keywords(c, pid=None, mode="weekly", limit=400):
     else:
         cond = f"""coalesce((select max(c.checked_on) from rt_checks c where c.keyword_id = k.id), date '1970-01-01')
                    <= current_date - {int(DUE_AFTER_DAYS)}"""
-    q = f"""select k.id, k.keyword, p.id, p.domain, p.competitors, p.country, p.lang, p.location, p.depth
+    q = f"""select k.id, k.keyword, p.id, p.domain, p.competitors, p.country, p.lang, p.location, p.depth, p.device
             from rt_keywords k join rt_projects p on p.id = k.project_id
             where {cond} {"and p.id = %s" if pid else ""} order by p.id, k.id limit {int(limit)}"""
     return c.execute(q, (pid,) if pid else ()).fetchall()
 
 
-def run_checks(conn_factory, key, pid=None, mode="weekly", budget_s=240, workers=8, log=print):
-    """Check due keywords until the time budget runs out. Returns counts; call again if 'remaining' > 0."""
+def run_checks(conn_factory, key, pid=None, mode="weekly", budget_s=240, workers=3, log=print):
+    """Check due keywords until the time budget runs out. A keyword that fails stays due, so the next call
+    (or the next 'Check now') retries it. Returns counts, including 'remaining' still due after this call."""
     t0 = time.time()
     with conn_factory() as c:
         todo = due_keywords(c, pid, mode)
     checked = credits = errors = 0
-    err_msg = None
-    projects_touched = set()
+    err_msg = fatal = None
+    spent = {}  # project -> credits this call
 
     def work(row):
-        kid, kw, p_id, domain, comps, cc, lang, loc, depth = row
+        kid, kw, p_id, domain, comps, cc, lang, loc, depth, device = row
+        if fatal:
+            return row, None, fatal
         try:
-            return row, check_keyword(kw, domain, comps or [], cc, lang, loc, depth, key), None
+            return row, check_keyword(kw, domain, comps or [], cc, lang, loc, depth, key, device=device or "desktop"), None
         except Exception as e:
             return row, None, str(e)
 
     i = 0
-    while i < len(todo) and time.time() - t0 < budget_s:
-        batch = todo[i:i + workers * 4]
+    # Serper allows 5 req/s; each keyword is 3+ requests, so a few keywords at a time saturate the (paced) limit.
+    while i < len(todo) and time.time() - t0 < budget_s and not fatal:
+        batch = todo[i:i + workers * 2]
         i += len(batch)
         with ThreadPoolExecutor(max_workers=workers) as ex:
             results = list(ex.map(work, batch))
         with conn_factory() as c:
             for row, res, err in results:
                 kid, p_id = row[0], row[2]
-                projects_touched.add(p_id)
+                spent.setdefault(p_id, 0)
                 if err:
                     errors += 1
                     err_msg = err
+                    if "credits" in err or "API key" in err:
+                        fatal = err
                     continue
                 checked += 1
                 credits += res["credits"]
+                spent[p_id] += res["credits"]
                 c.execute("""insert into rt_checks (keyword_id, checked_on, position, url, competitors, serp, variants)
                              values (%s, current_date, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb)
                              on conflict (keyword_id, checked_on) do update set position = excluded.position,
@@ -321,10 +340,49 @@ def run_checks(conn_factory, key, pid=None, mode="weekly", budget_s=240, workers
                              variants = excluded.variants""",
                           (kid, res["position"], res["url"], _json(res["competitors"]), _json(res["serp"]),
                            _json(res.get("variants"))))
-            for p_id in projects_touched:
-                c.execute("update rt_projects set last_checked = now(), last_error = %s where id = %s",
-                          (err_msg[:300] if err_msg else None, p_id))
-    remaining = len(todo) - i
-    log(f"rank check: {checked} checked, {errors} errors, {credits} credits, {remaining} remaining")
-    return {"checked": checked, "errors": errors, "credits": credits, "remaining": max(0, remaining),
-            "error": err_msg}
+    with conn_factory() as c:
+        for p_id, n in spent.items():
+            # credits add up across the calls of one "Check now" session (calls < 15 min apart)
+            c.execute("""update rt_projects set last_error = %s,
+                           last_credits = case when last_checked > now() - interval '15 minutes'
+                                               then coalesce(last_credits, 0) + %s else %s end,
+                           last_checked = now()
+                         where id = %s""", (err_msg[:300] if err_msg else None, n, n, p_id))
+        remaining = len(due_keywords(c, pid, mode))
+    log(f"rank check: {checked} checked, {errors} errors, {credits} credits, {remaining} still due")
+    return {"checked": checked, "errors": errors, "credits": credits, "remaining": remaining,
+            "error": err_msg, "fatal": fatal}
+
+
+# ---------------------------------------------------------------- site authority (Ahrefs DR via Apify)
+
+def fetch_site_metrics(domain, apify_token, actor="trakk~ahrefs-seo-scraper"):
+    """Ahrefs Domain Rating, referring domains and backlinks for a domain (free Ahrefs data via an Apify
+    actor, ~$0.004). Matches the numbers in Ahrefs' own dashboard."""
+    r = requests.post(f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items",
+                      headers={"Authorization": f"Bearer {apify_token}"},
+                      params={"timeout": 150, "maxTotalChargeUsd": 0.05}, timeout=180,
+                      json={"task": "website", "urls": [domain], "mode": "subdomains",
+                            "includeWebsiteAuthority": True, "includeTraffic": False, "maxItems": 2})
+    if not r.ok:
+        raise RuntimeError(f"Apify {r.status_code}: {r.text[:200]}")
+    items = [it for it in r.json() if it.get("type") == "url"] if isinstance(r.json(), list) else []
+    if not items or items[0].get("domainRating") is None:
+        raise RuntimeError("No authority data returned for this domain")
+    it = items[0]
+    return {"dr": it.get("domainRating"), "ref_domains": it.get("refDomains"), "backlinks": it.get("backlinks")}
+
+
+def save_site_metrics(c, pid, m):
+    c.execute("""insert into rt_site_metrics (project_id, fetched_on, dr, ref_domains, backlinks)
+                 values (%s, current_date, %s, %s, %s)
+                 on conflict (project_id, fetched_on) do update set dr = excluded.dr,
+                 ref_domains = excluded.ref_domains, backlinks = excluded.backlinks""",
+              (pid, m.get("dr"), m.get("ref_domains"), m.get("backlinks")))
+
+
+def site_metrics_due(c):
+    """Projects whose authority numbers are missing or a week old."""
+    return c.execute("""select p.id, p.domain from rt_projects p where coalesce(
+                          (select max(fetched_on) from rt_site_metrics s where s.project_id = p.id),
+                          date '1970-01-01') <= current_date - 7""").fetchall()

@@ -59,3 +59,24 @@ create index if not exists rt_checks_recent on rt_checks (checked_on);
 
 -- v2: page-1 positions seen in each of the 3 samples (Google rotates result variants); position = median.
 alter table rt_checks add column if not exists variants jsonb;
+
+-- v3: desktop/mobile per project, credits used by the last check, weekly site authority, shared SERP cache.
+alter table rt_projects add column if not exists device text not null default 'desktop';
+alter table rt_projects add column if not exists last_credits int;
+
+create table if not exists rt_site_metrics (
+  project_id  text not null references rt_projects(id) on delete cascade,
+  fetched_on  date not null,
+  dr          int,
+  ref_domains int,
+  backlinks   int,
+  primary key (project_id, fetched_on)
+);
+
+-- Google top-10 URLs per keyword/country, shared by everyone for 14 days: the same keyword gets the
+-- same difficulty score in every search, and nobody pays Serper twice for it.
+create table if not exists kl_serp (
+  key     text primary key,
+  urls    jsonb not null,
+  fetched timestamptz not null default now()
+);

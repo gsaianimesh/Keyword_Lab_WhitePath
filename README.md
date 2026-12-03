@@ -50,7 +50,11 @@ All optional. Each one switches on when its keys are in `.env` (copy `.env.examp
 
 ## Reading the output
 
-- **KD** 0–29 Easy · 30–49 Medium · 50–69 Hard · 70+ Very hard. A dashed KD badge ("est.") is the in-house estimate: how big the sites in Google's top 10 are (Tranco rank), weighted toward the top positions and the 3 strongest sites. It's a relative score, not Ahrefs' number.
+- **Competition** (in-house KD) 0–29 Low · 30–49 Medium · 50–69 High · 70+ Very high: how big the sites in Google's top 10 are (Tranco rank), weighted toward the top positions and the 3 strongest sites. It's a relative score and runs roughly 25–40 points below Ahrefs/Keywords Everywhere KD, so the labels avoid "Easy/Hard". Only the top N keywords (Options → "Keywords to score KD") are scored during a search; select more rows and click **Score competition**, or use **Score** on a row, to score others on demand (1 Serper search each, cached 14 days and shared across searches, so the same keyword gets the same score).
+- **Cleaning**: by default only keywords containing the seed words are kept (Options → "Only keywords containing the seed words"), and a noise list (youtube, lyrics, netflix…) is left out; edit it in Options. Near-duplicates with the same volume (plurals, word order, "a/the") are merged into one row with a **+N** tag listing the variants.
+- **Intent** is always filled: rules first, then the Google Ads competition level, else informational.
+- **CPC** is Google Ads' average cost per click converted from INR (`GOOGLE_ADS_CPC_TO_USD`, default 0.012).
+- Country, options and seeds are remembered in the browser. Several seeds can be researched at once (press Enter after each).
 - **Top results**: the domains ranking for that keyword (from the in-house KD check).
 - **Opportunity** = volume / (KD + 10). Sort by it for easy wins.
 - **Clusters**: seed words are stripped, then keywords group on what's left (diwali, for employees, hampers…). The highest-volume keyword names each cluster.
@@ -73,12 +77,15 @@ Volume is as good as the paid tools. KD is a usable easy/medium/hard guide but n
 
 Weekly Google positions for your domain (and up to 5 competitors) on a keyword list, like Ahrefs Rank Tracker.
 
-- **Projects**: domain, competitors, country (optional city), depth (top 10/30/50/100). Add keywords by pasting, or select keywords in a research result and click **Track rankings**.
+- **Projects**: domain, competitors, country (optional city), depth (top 10/20/30/50/100), device (desktop or mobile). Change depth, device and competitors later in **Settings**. Add keywords by pasting, or select keywords in a research result and click **Track rankings**.
+- **Pacing**: all Serper calls go through one pacer (`serper.py`, 4 requests/s, retries 429/5xx with backoff). A check that runs out of time or hits errors leaves the remaining keywords due; they show as **Not checked** (never as "not ranking") until checked. Running out of Serper credits stops the run with a clear message.
+- **Cost**: 3 searches for a keyword on page 1, plus 1 per extra page for keywords further down. A keyword that doesn't rank at depth 100 costs 12 searches, so use top 20–30 unless you need deeper. The sidebar shows Serper searches left.
 - **Checks**: Serper (Google results). Google returns 10 results per request (1 Serper credit each). Google also rotates result versions between requests (measured: the same query returned #8, #4, #8, #4 back to back, even with a city pinned), so page 1 is sampled 3 times and the **median** is stored, plus the 3 readings (`variants`). Deeper pages are fetched once, only for domains not settled on page 1. Cost: 3 credits for page-1 keywords, up to 5 for top-30 depth.
 - **Vs Ahrefs** (20 keywords, Nov 2026): for the sites both list in the top ~8, positions agreed within 1 place 72% and within 2 places 92%. Exact positions for one domain often differ because both tools sample a churning results page at different times (Ahrefs snapshots were 1–19 days old).
 - **Schedule**: a Vercel cron calls `/api/cron/rank` daily (authenticated with `CRON_SECRET`); any keyword last checked 7+ days ago is re-checked, so each keyword refreshes weekly. **Check now** runs immediately.
-- **Dashboard**: visibility (CTR-weighted share of clicks), average position, top 3/top 10, movement since last check, weekly charts, you vs competitors, per-keyword history and the top 10 at the last check.
-- Tables: `rt_projects`, `rt_keywords`, `rt_checks` (`schema.sql`). Needs `DATABASE_URL` and `SERPER_API_KEY`.
+- **Dashboard**: Domain Rating, referring domains and backlinks (Ahrefs numbers via the `trakk~ahrefs-seo-scraper` Apify actor, ~$0.004, refreshed weekly by the cron), visibility (CTR-weighted share of clicks) and estimated traffic from tracked keywords, tracked keywords with ▲/▼ and position buckets (#1–3, #4–10, #11–20, #21+, not checked), weekly charts, you vs competitors, per-keyword history and the top 10 at the last check.
+- Not reproducible for free: Ahrefs' whole-site organic traffic and keyword count (would need Google Search Console), AI Overview / ChatGPT mentions (Serper doesn't return them), and the site-audit health score.
+- Tables: `rt_projects`, `rt_keywords`, `rt_checks`, `rt_site_metrics`, plus `kl_serp` (shared SERP cache) (`schema.sql`). Needs `DATABASE_URL` and `SERPER_API_KEY`; `APIFY_TOKEN` for DR.
 
 ## Deploy (Vercel + Neon)
 
@@ -93,5 +100,8 @@ Weekly Google positions for your domain (and up to 5 competitors) on a keyword l
 - `kw.py`: pipeline, metrics backends, clustering, Excel export (importable + CLI)
 - `google_ads.py` / `google_ads_auth.py`: Google Ads API (Keyword Planner) client + one-time OAuth helper
 - `kd.py`: in-house KD (Serper + Tranco) and intent rules
+- `serper.py`: shared Serper client (rate pacing, retries, balance)
+- `rank.py`: rank tracker (checks, projects, site metrics)
+- `store.py`: history storage (files or Neon Postgres)
 - `app.py`: Flask server and JSON API
 - `static/`: the web UI (plain HTML/CSS/JS, no build step)

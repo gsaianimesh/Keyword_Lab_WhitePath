@@ -91,8 +91,10 @@
               <span class="select"><select id="depth"><option value="0">Off</option><option value="1" selected>On</option></select></span></label>
             <label class="field"><span>Minimum volume</span><input class="input" id="minVol" type="number" min="0" step="10" value="0"></label>
             <label class="field serp-opt" hidden><span>Keywords to score KD</span><input class="input" id="kdLimit" type="number" min="0" max="1000" step="10" value="50"></label>
+            <label class="field opt-wide"><span>Always leave out keywords with these words</span><input class="input" id="exclude" placeholder="youtube, lyrics, movie" spellcheck="false"></label>
           </div>
           <div class="opt-toggles">
+            <label class="toggle" title="Drops ideas that don't contain all the words of at least one seed (e.g. 'new ceo apple' for seed 'ceo')"><input type="checkbox" id="strict" checked><i></i>Only keywords containing the seed words</label>
             <label class="toggle"><input type="checkbox" id="useAc" checked><i></i>Google Autocomplete</label>
             <label class="toggle"><input type="checkbox" id="useDeep" checked><i></i>Deep Autocomplete</label>
             <label class="toggle serp-opt" hidden><input type="checkbox" id="useSerp" checked><i></i>In-house difficulty</label>
